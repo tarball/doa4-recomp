@@ -308,6 +308,12 @@ namespace
         state.abandonFight = game::AbandonFight;
         state.fightMenu = game::FightMenu;
         state.soundsPlaying = game::SoundsPlaying;
+        // The disc's files that don't change a fight, which a 1.0 disc that the version patch plays as Rev 1 has otherwise
+        // (analysis/version_patches.md): the movies (a session plays none, and two endings were encoded again), spr.afs
+        // (the 2D sprites and fonts: the patch composes Rev 1's font pages from 1.0's glyphs and keeps 1.0's Chinese and
+        // Korean profile sprites) and avt.afs (DOA Online's avatars and shop, Xbox Live's, which differs in its Chinese
+        // and Korean shop data).
+        state.identityLeavesOut = { "movie\\", "spr.afs", "avt.afs" };
         game::RegisterMenus(state);
         game::RegisterVersus(state);
         // The guest C runtime's math, which the fight's code calls (the player task's sin and cos, atan, atan2), and
