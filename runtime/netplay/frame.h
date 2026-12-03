@@ -18,6 +18,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 struct PPCContext;
@@ -71,6 +72,13 @@ namespace netplay
     };
     // The current frame's segment, or nothing between segments. On the main thread (FightFrame on any).
     std::optional<Segment> CurrentSegment();
+    // In a menu screen's segment: its number (S<screen> in input scripts) and the current frame's in it, or nothing. On any
+    // thread (frame dumps that count a menu screen's frames: DUMP_FRAMES=S<screen>.<frame>,...).
+    std::optional<std::pair<uint32_t, uint32_t>> MenuFrame();
+    // How many menu screens have had their first frame past their loading since boot (the latest's number is one less),
+    // and which screen (GameState::MenuState's) one of the last 16 was, by its number. On the main thread.
+    uint32_t MenuScreens();
+    std::optional<uint32_t> MenuScreenId(uint32_t number);
     // Whether the game is in its multiplayer flow now (GameState::MenuState::flow): one of its screens, the loading or
     // leaving between them, or a fight started from it, until the game gets to a screen outside it (or boots, or plays
     // its attract sequence). A session plays the flow in lockstep, and each machine the rest on its own. On the main

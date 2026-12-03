@@ -2,6 +2,7 @@
 
 #include "log.h"
 #include "ui/notices.h"
+#include "ui/panels.h"
 
 #include <cstring>
 
@@ -31,7 +32,7 @@ VertexOutput VSMain(uint id : SV_VertexID)
 }
 
 // The card's premultiplied colors, averaged over the frame's pixel when the card is shown smaller than it was drawn (up
-// to 4x4 bilinear taps), as the present pass shrinks the frame.
+// to 4x4 bilinear taps).
 float4 PSMain(VertexOutput input) : SV_Target
 {
     float2 size;
@@ -113,19 +114,48 @@ float4 PSMain(VertexOutput input) : SV_Target
             m_views->FreePersistent(m_retired.front().view);
             m_retired.pop_front();
         }
+        // The panels: a card shown before keeps its layer; the layers of those no longer shown go.
+        ui::panels::Next(pixelHeight, m_panelFrames);
+        if (!m_panelFrames.empty() || !m_panels.empty())
+        {
+            std::vector<Layer> layers(m_panelFrames.size());
+            for (size_t i = 0; i < m_panelFrames.size(); i++)
+            {
+                for (Layer& old : m_panels)
+                {
+                    if (old.card && old.card == m_panelFrames[i].card)
+                    {
+                        layers[i] = std::move(old);
+                        old = Layer{};
+                        break;
+                    }
+                }
+                Take(layers[i], m_panelFrames[i].card, list, upload, frame);
+                layers[i].opacity = m_panelFrames[i].opacity;
+            }
+            for (Layer& old : m_panels)
+                Take(old, nullptr, list, upload, frame);
+            m_panels = std::move(layers);
+        }
+        // The notice.
         const ui::notices::Frame next = ui::notices::Next(pixelHeight);
-        m_opacity = next.opacity;
-        if (next.card == m_card)
+        m_notice.opacity = next.opacity;
+        Take(m_notice, next.card, list, upload, frame);
+    }
+
+    void Overlay::Take(Layer& layer, std::shared_ptr<const ui::notices::Card> next, ID3D12GraphicsCommandList* list, UploadAllocator& upload, uint64_t frame)
+    {
+        if (next == layer.card)
             return;
-        if (m_texture)
-            m_retired.push_back({ frame, std::move(m_texture), m_view });
-        m_texture.Reset();
-        m_view = UINT32_MAX;
-        m_card = next.card;
-        if (!m_card || !m_card->width || !m_card->height)
+        if (layer.texture)
+            m_retired.push_back({ frame, std::move(layer.texture), layer.view });
+        layer.texture.Reset();
+        layer.view = UINT32_MAX;
+        layer.card = std::move(next);
+        if (!layer.card || !layer.card->width || !layer.card->height)
             return;
 
-        const ui::notices::Card& card = *m_card;
+        const ui::notices::Card& card = *layer.card;
         D3D12_RESOURCE_DESC description{};
         description.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
         description.Width = card.width;
@@ -136,10 +166,10 @@ float4 PSMain(VertexOutput input) : SV_Target
         D3D12_HEAP_PROPERTIES heap{ D3D12_HEAP_TYPE_DEFAULT };
         ID3D12Device* device = m_device->Get();
         if (FAILED(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &description, D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
-                IID_PPV_ARGS(&m_texture))))
+                IID_PPV_ARGS(&layer.texture))))
         {
             LOG_WARN("D3D12: can't create a %ux%u texture for a notice", card.width, card.height);
-            m_card.reset();
+            layer.card.reset();
             return;
         }
         D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint{};
@@ -149,35 +179,42 @@ float4 PSMain(VertexOutput input) : SV_Target
         for (uint32_t y = 0; y < card.height; y++)
             memcpy(allocation.cpu + size_t(footprint.Footprint.RowPitch) * y, card.bgra.data() + size_t(y) * card.width * 4, size_t(card.width) * 4);
         footprint.Offset = allocation.offset;
-        D3D12_TEXTURE_COPY_LOCATION destination{ m_texture.Get(), D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX };
+        D3D12_TEXTURE_COPY_LOCATION destination{ layer.texture.Get(), D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX };
         destination.SubresourceIndex = 0;
         D3D12_TEXTURE_COPY_LOCATION source{ allocation.buffer, D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT };
         source.PlacedFootprint = footprint;
         list->CopyTextureRegion(&destination, 0, 0, 0, &source, nullptr);
-        const D3D12_RESOURCE_BARRIER barrier = TransitionBarrier(m_texture.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+        const D3D12_RESOURCE_BARRIER barrier = TransitionBarrier(layer.texture.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
         list->ResourceBarrier(1, &barrier);
-        m_view = m_views->AllocatePersistent(1);
+        layer.view = m_views->AllocatePersistent(1);
         D3D12_SHADER_RESOURCE_VIEW_DESC view{};
         view.Format = description.Format;
         view.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
         view.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
         view.Texture2D.MipLevels = 1;
-        device->CreateShaderResourceView(m_texture.Get(), &view, m_views->Cpu(m_view));
+        device->CreateShaderResourceView(layer.texture.Get(), &view, m_views->Cpu(layer.view));
     }
 
     void Overlay::Draw(ID3D12GraphicsCommandList* list, const D3D12_VIEWPORT& viewport) const
     {
-        if (!m_card || m_view == UINT32_MAX || m_opacity <= 0.0f)
+        for (const Layer& layer : m_panels)
+            DrawLayer(list, viewport, layer);
+        DrawLayer(list, viewport, m_notice);
+    }
+
+    void Overlay::DrawLayer(ID3D12GraphicsCommandList* list, const D3D12_VIEWPORT& viewport, const Layer& layer) const
+    {
+        if (!layer.card || layer.view == UINT32_MAX || layer.opacity <= 0.0f)
             return;
         // The card's place in a 1280x720 frame, in clip space.
-        const ui::notices::Card& card = *m_card;
+        const ui::notices::Card& card = *layer.card;
         const float constants[8] = { card.x / 640.0f - 1.0f, 1.0f - card.y / 360.0f, (card.x + card.w) / 640.0f - 1.0f,
-            1.0f - (card.y + card.h) / 360.0f, m_opacity, 0.0f, 0.0f, 0.0f };
+            1.0f - (card.y + card.h) / 360.0f, layer.opacity, 0.0f, 0.0f, 0.0f };
         list->RSSetViewports(1, &viewport);
         list->SetGraphicsRootSignature(m_rootSignature.Get());
         list->SetPipelineState(m_pipeline.Get());
         list->SetGraphicsRoot32BitConstants(0, 8, constants, 0);
-        list->SetGraphicsRootDescriptorTable(1, m_views->Gpu(m_view));
+        list->SetGraphicsRootDescriptorTable(1, m_views->Gpu(layer.view));
         list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
         list->DrawInstanced(4, 1, 0, 0);
     }

@@ -50,7 +50,7 @@ if (-not $Iso) {
     if ($dialog.ShowDialog() -ne [System.Windows.Forms.DialogResult]::OK) { Fail 'No disc image chosen.' }
     $Iso = $dialog.FileName
 }
-if (-not (Test-Path $Iso)) { Fail "There's no $Iso." }
+if (-not (Test-Path $Iso)) { Fail "Disc image not found: $Iso" }
 $Iso = (Resolve-Path $Iso).Path
 Write-Host $Iso
 
@@ -131,4 +131,4 @@ $shortcut.Save()
 Step 'Done'
 Write-Host "Play with `"$Destination\$title.lnk`" (or $exe there)."
 Write-Host "Saves, settings and the log ($([IO.Path]::ChangeExtension($exe, 'log'))) are in $data."
-Write-Host 'The first run compiles the shaders in the background for a minute or two: until then parts of a scene can appear late.'
+Write-Host 'The first run compiles shaders in the background for a minute or two; until then, some objects or effects may briefly pop in.'

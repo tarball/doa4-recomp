@@ -28,7 +28,11 @@
 #include "netplay/fingerprint.h"
 #include "netplay/identity.h"
 #include "netplay/session.h"
+#include "netplay/sync_test.h"
 #include "settings.h"
+#include "swimsuit/breasts.h"
+#include "swimsuit/highlights.h"
+#include "swimsuit/swimsuits.h"
 #include "ui/window.h"
 #include "util/profiler.h"
 #include "util/write_watch.h"
@@ -237,8 +241,65 @@ namespace
                 break;
             }
         }
-        return problems.empty() ? where : "No disc image the game can play was found:" + problems + "\n\n" + where;
+        return problems.empty() ? where : "No supported disc image was found:" + problems + "\n\n" + where;
     }
+
+#if GAME_SWIMSUITS
+    // DOAX2's swimsuits (swimsuit/swimsuits.h): with settings.ini's [swimsuits] on, as the launcher's Options window
+    // writes it, the costumes are the game's own and character select has a swimsuits menu (runtime/game/swimsuits.cpp),
+    // each girl's carrier costume served changeable (swimsuits::ComposeMenu); DEBUG_SWIMSUIT (development) takes its place
+    // and dresses costumes as it says, without the menu (swimsuits::Compose). The archives they compose are added to
+    // `files`. Never in a netplay session, whose play and disc identity are as without them. False, with what to tell the
+    // player, if they're on and can't be worn.
+    bool DressInSwimsuits(const std::string& discImage, const std::string& dataDirectory, vfs::ComposedFiles& files, std::string& problem)
+    {
+        const char* setting = std::getenv(GAME_PREFIX "_DEBUG_SWIMSUIT");
+        const bool debug = setting && *setting;
+        const settings::Swimsuits options = settings::GetSwimsuits();
+        if (!debug && !options.on)
+            return true;
+        if (netplay::session::Configured())
+        {
+            LOG_INFO("Swimsuits: off in a netplay session");
+            return true;
+        }
+        // A sync test replays frames as a session would, and sessions have no menu: its state in character select (the
+        // hooks', runtime/game/swimsuits.cpp) isn't in savestates, so a test there would find differences that aren't.
+        // DEBUG_SWIMSUIT, which has no menu, still dresses the fights.
+        if (!debug && netplay::synctest::Enabled())
+        {
+            LOG_INFO("Swimsuits: off in a sync test (DEBUG_SWIMSUIT dresses its fights)");
+            return true;
+        }
+        if (debug)
+        {
+            swimsuits::Request request;
+            if (swimsuits::ParseSwitch(setting, request, problem) && swimsuits::Compose(request, discImage, dataDirectory, files, problem))
+            {
+                swimsuits::DrawHighlightMaps();
+                swimsuits::breasts::MoveConverted();
+                gpu::KeepCachesApart();
+                return true;
+            }
+            problem = "DEBUG_SWIMSUIT: " + problem;
+            return false;
+        }
+        if (swimsuits::ComposeMenu(options.discImage, discImage, dataDirectory, files, problem))
+        {
+            // Material 59's maps (swimsuit/highlights.h): the shader the converted meshes draw with replaced, from here on;
+            // the converted chests moved by DOAX2's springs (swimsuit/breasts.h, runtime/game/breasts.cpp); and what the
+            // renderer meets first kept in caches of the swimsuits' own, out of runs without them (gpu::KeepCachesApart).
+            swimsuits::DrawHighlightMaps();
+            swimsuits::breasts::MoveConverted();
+            gpu::KeepCachesApart();
+            return true;
+        }
+        // The problem as the launcher's Options window says it too ("DOAX2 Costumes can't be enabled: the Dead or Alive 4
+        // disc image is corrupted."), then where to turn the costumes off: the game closes once its box is closed.
+        problem = swimsuits::CantBeWorn(problem);
+        return false;
+    }
+#endif
 
     bool MountDevices(const std::string& dataDirectory, const std::string& discImage, vfs::ComposedFiles composed)
     {
@@ -314,7 +375,7 @@ int main(int argc, char** argv)
     g_showFailures = Interactive();
     const std::string dataDirectory = argc > 1 ? argv[1] : DefaultDataDirectory();
     if (std::error_code error; !std::filesystem::create_directories(dataDirectory, error) && error)
-        return Fail("Can't create the folder " + dataDirectory + " for saves and settings.\n\nPut the game in a folder you can change, such as one in Documents.");
+        return Fail("Can't create the folder " + dataDirectory + " for saves and settings.\n\nMove the game to a writable folder, such as Documents.");
     // Without a console or a redirected stderr (a Release build started from Explorer), log to <data>/<executable>.log.
     if (const HANDLE error = GetStdHandle(STD_ERROR_HANDLE); !error || error == INVALID_HANDLE_VALUE)
         freopen((dataDirectory + "/" GAME_EXECUTABLE ".log").c_str(), "w", stderr);
@@ -331,6 +392,11 @@ int main(int argc, char** argv)
     const std::vector<uint8_t>& xex = game.xex;
     const std::vector<uint8_t>& image = game.image;
     config::SetDiscImage(discImage);
+#if GAME_SWIMSUITS
+    // The costumes worn as DOAX2 swimsuits, their archives served composed, before netplay's identity is taken.
+    if (std::string problem; !DressInSwimsuits(discImage, dataDirectory, game.files, problem))
+        return Fail(problem);
+#endif
     // Netplay's identity of the disc covers the executable as it runs, in default.xex's place, and the files as served
     // (netplay/identity.h).
     netplay::identity::SetGame(xex, image, game.files);
@@ -405,7 +471,7 @@ int main(int argc, char** argv)
             return Fail("Can't create the window.");
         auto renderer = gpu::d3d12::CreateRenderer(window);
         if (!renderer)
-            return Fail("Can't initialize Direct3D 12: the game needs a graphics card and driver that support it.");
+            return Fail("Can't initialize Direct3D 12. Make sure your GPU and graphics drivers support Direct3D 12.");
         renderer->PrecompileShaders(guest::ToHost(uint32_t(PPC_IMAGE_BASE)), size_t(PPC_IMAGE_SIZE));
         gpu::SetRenderer(std::move(renderer));
     }
@@ -477,8 +543,7 @@ int main(int argc, char** argv)
                 if (stoppedSeconds >= 10 && !netplay::session::Configured())
                 {
                     titleSaysStopped = true;
-                    ui::SetTitleStatus("not responding: no new frame for " + std::to_string(stoppedSeconds) + " s (" GAME_EXECUTABLE
-                                       ".log says what each thread waits for)");
+                    ui::SetTitleStatus("Not responding (no new frame for " + std::to_string(stoppedSeconds) + " s - see " GAME_EXECUTABLE ".log)");
                 }
             }
             else

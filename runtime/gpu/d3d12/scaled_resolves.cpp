@@ -122,6 +122,26 @@ namespace gpu::d3d12
         return true;
     }
 
+    uint32_t ScaledResolves::CurrentPages(uint32_t physical, uint32_t length, uint32_t log2Bpp, std::vector<uint32_t>* bits) const
+    {
+        if (!m_pool || !length || physical >= watch::kPhysicalSize)
+            return 0;
+        const uint32_t first = physical >> kPageShift;
+        const uint32_t last = uint32_t(std::min<uint64_t>(uint64_t(physical) + length - 1, watch::kPhysicalSize - 1)) >> kPageShift;
+        if (bits)
+            bits->assign((last - first) / 32 + 1, 0);
+        uint32_t current = 0;
+        for (uint32_t page = first; page <= last; page++)
+        {
+            if (!m_entries[page] || m_texelSizes[page] != log2Bpp + 1 || m_versions[page] != watch::PageVersion(page))
+                continue;
+            current++;
+            if (bits)
+                (*bits)[(page - first) / 32] |= 1u << ((page - first) % 32);
+        }
+        return current;
+    }
+
     void ScaledResolves::TransitionPool(ID3D12GraphicsCommandList* list, D3D12_RESOURCE_STATES state)
     {
         if (!m_pool || m_poolState == state)

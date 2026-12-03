@@ -71,7 +71,7 @@ void GuestTrap(PPCContext& ctx, uint8_t* base, uint32_t address, uint32_t instru
 [[noreturn]] void GuestSwitchOutOfRange(uint32_t address, uint32_t index)
 {
     char message[160];
-    snprintf(message, sizeof(message), "Jump table at %08X: index %u is beyond the table, and the game can't go on.", address, index);
+    snprintf(message, sizeof(message), "Jump table index %u out of range at 0x%08X. See " GAME_EXECUTABLE ".log for details.", index, address);
     crash::Fatal(message);
 }
 
@@ -83,7 +83,7 @@ void GuestTrap(PPCContext& ctx, uint8_t* base, uint32_t address, uint32_t instru
 {
     (void)base;
     char message[160];
-    snprintf(message, sizeof(message), "Indirect call to %08X (LR %08X), which isn't a function's start, and the game can't go on.",
+    snprintf(message, sizeof(message), "Invalid indirect call to 0x%08X (LR 0x%08X). See " GAME_EXECUTABLE ".log for details.",
         target, uint32_t(ctx.lr));
     crash::Fatal(message);
 }

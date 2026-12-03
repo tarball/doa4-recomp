@@ -30,6 +30,9 @@ PPC_FUNC(sub_824F41E0)
         game::LogFightPhase();
         game::LogMenus();
         game::UpdateUnlocks();
+#if GAME_SWIMSUITS
+        game::UpdateSwimsuits();
+#endif
         game::RandomLogFrame(netplay::Frame());
         Enter(kTiming);
         ctx.lr = 0x824F41F8;

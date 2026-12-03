@@ -31,99 +31,86 @@ namespace spa
             return uint64_t(U32(p)) << 32 | U32(p + 4);
         }
 
-        struct Entry
-        {
-            uint16_t section;
-            uint64_t id;
-            uint32_t offset, size; // within the data that follows the tables
-        };
-
-        struct Spa
-        {
-            bool loaded = false;
-            std::vector<uint8_t> bytes;
-            size_t dataStart = 0;
-            std::vector<Entry> entries;
-            std::vector<Achievement> achievements;
-            uint32_t defaultLanguage = 1;
-        };
-        Spa g_spa;
-
-        // An entry's bytes, or nullptr (with `size` 0).
-        const uint8_t* Find(uint16_t section, uint64_t id, size_t& size)
-        {
-            for (const Entry& entry : g_spa.entries)
-            {
-                if (entry.section == section && entry.id == id)
-                {
-                    size = entry.size;
-                    return g_spa.bytes.data() + g_spa.dataStart + entry.offset;
-                }
-            }
-            size = 0;
-            return nullptr;
-        }
-
-        // Parses an XDBF file: false if it isn't one, or its tables don't fit in it.
-        bool Parse(std::vector<uint8_t> bytes)
-        {
-            Spa spa;
-            spa.bytes = std::move(bytes);
-            const uint8_t* p = spa.bytes.data();
-            const size_t size = spa.bytes.size();
-            if (size < 24 || U32(p) != kXdbfMagic)
-                return false;
-            const uint32_t tableLength = U32(p + 8), used = U32(p + 12), freeLength = U32(p + 16);
-            if (tableLength > 0x10000 || freeLength > 0x10000 || used > tableLength)
-                return false;
-            spa.dataStart = 24 + size_t(tableLength) * 18 + size_t(freeLength) * 8;
-            if (spa.dataStart > size)
-                return false;
-            for (uint32_t i = 0; i < used; i++)
-            {
-                const uint8_t* e = p + 24 + size_t(i) * 18;
-                const Entry entry{ U16(e), U64(e + 2), U32(e + 10), U32(e + 14) };
-                if (uint64_t(spa.dataStart) + entry.offset + entry.size > size)
-                    continue; // (one that doesn't fit is left out)
-                spa.entries.push_back(entry);
-            }
-            g_spa = std::move(spa);
-            g_spa.loaded = true;
-
-            size_t length = 0;
-            if (const uint8_t* xstc = Find(kMetadata, kDefaultLanguageId, length); xstc && length >= 16)
-                g_spa.defaultLanguage = U32(xstc + 12);
-            // XACH: magic, version, size, a 16-bit count, then 0x24 bytes an achievement.
-            if (const uint8_t* xach = Find(kMetadata, kAchievementsId, length); xach && length >= 14)
-            {
-                const uint32_t count = U16(xach + 12);
-                for (uint32_t i = 0; i < count && 14 + (i + 1) * 0x24 <= length; i++)
-                {
-                    const uint8_t* a = xach + 14 + i * 0x24;
-                    Achievement achievement;
-                    achievement.id = U16(a);
-                    achievement.nameId = U16(a + 2);
-                    achievement.descriptionId = U16(a + 4);
-                    achievement.unachievedId = U16(a + 6);
-                    achievement.imageId = U32(a + 8);
-                    achievement.gamerscore = U16(a + 12);
-                    achievement.flags = U32(a + 16);
-                    g_spa.achievements.push_back(achievement);
-                }
-            }
-            return true;
-        }
+        Data g_game;
     }
 
-    bool Load(const std::vector<uint8_t>& xex, const std::vector<uint8_t>& image)
+    const uint8_t* Data::Find(uint16_t section, uint64_t id, size_t& size) const
     {
+        for (const Entry& entry : m_entries)
+        {
+            if (entry.section == section && entry.id == id)
+            {
+                size = entry.size;
+                return m_bytes.data() + m_dataStart + entry.offset;
+            }
+        }
+        size = 0;
+        return nullptr;
+    }
+
+    bool Data::Parse(std::vector<uint8_t> bytes)
+    {
+        Data spa;
+        spa.m_bytes = std::move(bytes);
+        const uint8_t* p = spa.m_bytes.data();
+        const size_t size = spa.m_bytes.size();
+        if (size < 24 || U32(p) != kXdbfMagic)
+            return false;
+        const uint32_t tableLength = U32(p + 8), used = U32(p + 12), freeLength = U32(p + 16);
+        if (tableLength > 0x10000 || freeLength > 0x10000 || used > tableLength)
+            return false;
+        spa.m_dataStart = 24 + size_t(tableLength) * 18 + size_t(freeLength) * 8;
+        if (spa.m_dataStart > size)
+            return false;
+        for (uint32_t i = 0; i < used; i++)
+        {
+            const uint8_t* e = p + 24 + size_t(i) * 18;
+            const Entry entry{ U16(e), U64(e + 2), U32(e + 10), U32(e + 14) };
+            if (uint64_t(spa.m_dataStart) + entry.offset + entry.size > size)
+                continue; // (one that doesn't fit is left out)
+            spa.m_entries.push_back(entry);
+        }
+        spa.m_loaded = true;
+
+        size_t length = 0;
+        if (const uint8_t* xstc = spa.Find(kMetadata, kDefaultLanguageId, length); xstc && length >= 16)
+            spa.m_defaultLanguage = U32(xstc + 12);
+        // XACH: magic, version, size, a 16-bit count, then 0x24 bytes an achievement.
+        if (const uint8_t* xach = spa.Find(kMetadata, kAchievementsId, length); xach && length >= 14)
+        {
+            const uint32_t count = U16(xach + 12);
+            for (uint32_t i = 0; i < count && 14 + (i + 1) * 0x24 <= length; i++)
+            {
+                const uint8_t* a = xach + 14 + i * 0x24;
+                Achievement achievement;
+                achievement.id = U16(a);
+                achievement.nameId = U16(a + 2);
+                achievement.descriptionId = U16(a + 4);
+                achievement.unachievedId = U16(a + 6);
+                achievement.imageId = U32(a + 8);
+                achievement.gamerscore = U16(a + 12);
+                achievement.flags = U32(a + 16);
+                spa.m_achievements.push_back(achievement);
+            }
+        }
+        *this = std::move(spa);
+        return true;
+    }
+
+    bool Data::Load(const std::vector<uint8_t>& xex, const std::vector<uint8_t>& image, std::string* problem)
+    {
+        const auto fail = [&](const char* why) {
+            if (problem)
+                *problem = why;
+            return false;
+        };
         // The XEX header's optional headers: the resource info (0x2FF), the execution info (0x40006: the title ID at
         // +12) and the image's base address (0x10201).
         if (xex.size() < 0x18 || U32(xex.data()) != 0x58455832) // "XEX2"
-            return false;
+            return fail("the executable isn't an XEX2");
         const uint32_t headerSize = U32(xex.data() + 8), count = U32(xex.data() + 0x14);
-        if (headerSize > xex.size() || count > (headerSize - 0x18) / 8)
-            return false;
+        if (headerSize < 0x18 || headerSize > xex.size() || count > (headerSize - 0x18) / 8)
+            return fail("the executable's header is damaged");
         uint32_t resources = 0, execution = 0, imageBase = 0x82000000;
         for (uint32_t i = 0; i < count; i++)
         {
@@ -140,13 +127,10 @@ namespace spa
         if (execution && uint64_t(execution) + 16 <= headerSize)
             snprintf(titleId, sizeof(titleId), "%08X", U32(xex.data() + execution + 12));
         if (!resources || uint64_t(resources) + 4 > headerSize)
-        {
-            LOG_WARN("SPA: the executable has no resources");
-            return false;
-        }
+            return fail("the executable has no resources");
         const uint32_t infoSize = U32(xex.data() + resources);
         if (infoSize < 4 || uint64_t(resources) + infoSize > headerSize)
-            return false;
+            return fail("the executable's resource info is damaged");
         // 16 bytes a resource: its name (8 characters), address and size. The title's is named by its ID.
         std::vector<uint8_t> chosen;
         for (uint32_t i = 0; i < (infoSize - 4) / 16; i++)
@@ -165,38 +149,25 @@ namespace spa
                 break;
         }
         if (chosen.empty() || !Parse(std::move(chosen)))
-        {
-            LOG_WARN("SPA: no title data among the executable's resources");
-            return false;
-        }
-        uint32_t gamerscore = 0;
-        for (const Achievement& achievement : g_spa.achievements)
-            gamerscore += achievement.gamerscore;
-        LOG_INFO("SPA: %s, %zu entries, %zu achievements (%u gamerscore), default language %u", TitleName(g_spa.defaultLanguage).c_str(),
-            g_spa.entries.size(), g_spa.achievements.size(), gamerscore, g_spa.defaultLanguage);
+            return fail("no title data among the executable's resources");
         return true;
     }
 
-    bool Loaded()
-    {
-        return g_spa.loaded;
-    }
-
-    std::vector<uint8_t> Image(uint64_t id)
+    std::vector<uint8_t> Data::Image(uint64_t id) const
     {
         size_t size = 0;
         const uint8_t* data = Find(kImages, id, size);
         return data ? std::vector<uint8_t>(data, data + size) : std::vector<uint8_t>();
     }
 
-    std::vector<uint8_t> TitleImage()
+    std::vector<uint8_t> Data::TitleImage() const
     {
         return Image(kTitleId);
     }
 
-    std::string String(uint16_t id, uint32_t language)
+    std::string Data::String(uint16_t id, uint32_t language) const
     {
-        for (const uint32_t table : { language, g_spa.defaultLanguage })
+        for (const uint32_t table : { language, m_defaultLanguage })
         {
             size_t size = 0;
             const uint8_t* xstr = Find(kStrings, table, size);
@@ -218,28 +189,74 @@ namespace spa
         return {};
     }
 
-    std::string TitleName(uint32_t language)
+    std::string Data::TitleName(uint32_t language) const
     {
         return String(uint16_t(kTitleId), language);
     }
 
-    uint32_t DefaultLanguage()
+    const Achievement* Data::FindAchievement(uint32_t id) const
     {
-        return g_spa.defaultLanguage;
-    }
-
-    const std::vector<Achievement>& Achievements()
-    {
-        return g_spa.achievements;
-    }
-
-    const Achievement* FindAchievement(uint32_t id)
-    {
-        for (const Achievement& achievement : g_spa.achievements)
+        for (const Achievement& achievement : m_achievements)
         {
             if (achievement.id == id)
                 return &achievement;
         }
         return nullptr;
+    }
+
+    bool Load(const std::vector<uint8_t>& xex, const std::vector<uint8_t>& image)
+    {
+        std::string problem;
+        if (!g_game.Load(xex, image, &problem))
+        {
+            LOG_WARN("SPA: %s", problem.c_str());
+            return false;
+        }
+        uint32_t gamerscore = 0;
+        for (const Achievement& achievement : g_game.Achievements())
+            gamerscore += achievement.gamerscore;
+        LOG_INFO("SPA: %s, %zu entries, %zu achievements (%u gamerscore), default language %u", g_game.TitleName(g_game.DefaultLanguage()).c_str(),
+            g_game.EntryCount(), g_game.Achievements().size(), gamerscore, g_game.DefaultLanguage());
+        return true;
+    }
+
+    bool Loaded()
+    {
+        return g_game.Loaded();
+    }
+
+    std::vector<uint8_t> Image(uint64_t id)
+    {
+        return g_game.Image(id);
+    }
+
+    std::vector<uint8_t> TitleImage()
+    {
+        return g_game.TitleImage();
+    }
+
+    std::string String(uint16_t id, uint32_t language)
+    {
+        return g_game.String(id, language);
+    }
+
+    std::string TitleName(uint32_t language)
+    {
+        return g_game.TitleName(language);
+    }
+
+    uint32_t DefaultLanguage()
+    {
+        return g_game.DefaultLanguage();
+    }
+
+    const std::vector<Achievement>& Achievements()
+    {
+        return g_game.Achievements();
+    }
+
+    const Achievement* FindAchievement(uint32_t id)
+    {
+        return g_game.FindAchievement(id);
     }
 }

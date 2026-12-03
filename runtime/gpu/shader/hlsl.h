@@ -109,6 +109,14 @@ namespace gpu::shader
         // Pixel shaders: the interpolators (a bit each) sampled at the centroid of the pixel's covered samples rather than at
         // its center, as SQ_INTERPOLATOR_CNTL and SQ_CONTEXT_MISC ask for multisampled targets.
         uint32_t centroidInterpolators = 0;
+        // Pixel shaders (sharper 2D, gpu/sharp2d.h): the texture fetch constants (a bit each) whose textures the renderer
+        // replaced with distance fields of them (0.5 at the outline): their fetches return coverage, the distance in
+        // pixels from the outline (by the field's screen-space rate) plus a half, so the outline is smoothed over a pixel.
+        uint32_t distanceFieldFetches = 0;
+        // Pixel shaders (sharper 2D): a palette lookup the renderer bypassed by binding the art's colors in place of its
+        // indices. Fetches from paletteIndexFetch read those colors, which fetches from paletteFetch return in place of
+        // sampling the palette (UINT32_MAX: none).
+        uint32_t paletteIndexFetch = UINT32_MAX, paletteFetch = UINT32_MAX;
     };
 
     HlslResult TranslateToHlsl(const ParsedShader& shader, const TranslationOptions& options = {});

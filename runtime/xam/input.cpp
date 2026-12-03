@@ -2,10 +2,15 @@
 // state layout and button bits are identical; only byte order differs.
 //
 // Player 1 can also use the keyboard while the game window has focus (merged with controller 1;
-// player 1 counts as connected without a controller):
+// player 1 counts as connected without a controller), through settings.ini's [keyboard] (keyboard.h, which the launcher's
+// Keyboard tab writes). Its defaults:
 //   arrows / WASD  D-pad        Enter  Start      Backspace  Back
 //   Z / J / Space  A            X / K  B          C / U      X           V / I  Y
 //   Q / E          LB / RB      1 / 3  LT / RT
+// A key on a stick's direction deflects it fully, overriding the controller's on that axis; both of an axis's held center
+// it. KEY_PRESS=<keys>[,<period ms>[,<start ms>[,<count>]]] holds keys by themselves on AUTO_PRESS's schedule, through the
+// mapping and without the window's focus (key names as settings.ini's, joined by +: KEY_PRESS=F+G), each new result logged
+// ("input: keys F+G press buttons 1010"), for testing a mapping.
 // AUTO_PRESS=<buttons hex>[,<period ms>[,<start ms>[,<count>]]] presses buttons by itself (for
 // testing): from the start time on, they are held for 100 ms every period (default 2000 ms), `count`
 // times (default: forever). INPUT_SCRIPT=<ms>:<buttons hex>[,<ms>:<buttons hex>...] also presses
@@ -23,12 +28,14 @@
 // player 1 input above (controller 1, the keyboard and the scripts), player 1 on its own and in the session's multiplayer
 // flow the host's player 1 and the other's player 2, whose input comes from the network.
 #include "guest_abi.h"
+#include "keyboard.h"
 #include "log.h"
 #include "netplay/frame.h"
 #include "netplay/input_log.h"
 #include "netplay/replay.h"
 #include "netplay/rollback_test.h"
 #include "netplay/session.h"
+#include "settings.h"
 #include "ui/window.h"
 #include "xam/xam.h"
 
@@ -111,23 +118,46 @@ namespace
         return userIndex == kAnyUser ? 0 : userIndex;
     }
 
-    struct KeyBinding
+    // The keys held, merged into the controller's state: buttons added, triggers pulled fully, a stick's axis with a key
+    // held deflected fully (or centered, with both).
+    void ApplyKeys(const keyboard::Pad& keys, XINPUT_GAMEPAD& pad)
     {
-        int key;
-        WORD button;
-    };
-    constexpr KeyBinding kKeyBindings[] = {
-        { VK_UP, XINPUT_GAMEPAD_DPAD_UP }, { 'W', XINPUT_GAMEPAD_DPAD_UP },
-        { VK_DOWN, XINPUT_GAMEPAD_DPAD_DOWN }, { 'S', XINPUT_GAMEPAD_DPAD_DOWN },
-        { VK_LEFT, XINPUT_GAMEPAD_DPAD_LEFT }, { 'A', XINPUT_GAMEPAD_DPAD_LEFT },
-        { VK_RIGHT, XINPUT_GAMEPAD_DPAD_RIGHT }, { 'D', XINPUT_GAMEPAD_DPAD_RIGHT },
-        { VK_RETURN, XINPUT_GAMEPAD_START }, { VK_BACK, XINPUT_GAMEPAD_BACK },
-        { 'Z', XINPUT_GAMEPAD_A }, { 'J', XINPUT_GAMEPAD_A }, { VK_SPACE, XINPUT_GAMEPAD_A },
-        { 'X', XINPUT_GAMEPAD_B }, { 'K', XINPUT_GAMEPAD_B },
-        { 'C', XINPUT_GAMEPAD_X }, { 'U', XINPUT_GAMEPAD_X },
-        { 'V', XINPUT_GAMEPAD_Y }, { 'I', XINPUT_GAMEPAD_Y },
-        { 'Q', XINPUT_GAMEPAD_LEFT_SHOULDER }, { 'E', XINPUT_GAMEPAD_RIGHT_SHOULDER },
-    };
+        pad.wButtons |= keys.buttons;
+        if (keys.leftTrigger)
+            pad.bLeftTrigger = 255;
+        if (keys.rightTrigger)
+            pad.bRightTrigger = 255;
+        const auto axis = [](keyboard::Axis held, SHORT& value) {
+            if (held == keyboard::Axis::kNegative)
+                value = -32768;
+            else if (held == keyboard::Axis::kPositive)
+                value = 32767;
+            else if (held == keyboard::Axis::kCentered)
+                value = 0;
+        };
+        axis(keys.leftX, pad.sThumbLX);
+        axis(keys.leftY, pad.sThumbLY);
+        axis(keys.rightX, pad.sThumbRX);
+        axis(keys.rightY, pad.sThumbRY);
+    }
+
+    // What the keys of a KEY_PRESS give, for its log line: the buttons, then the triggers and the sticks' axes held.
+    std::string Described(const keyboard::Pad& keys)
+    {
+        char text[96];
+        snprintf(text, sizeof(text), "buttons %X", keys.buttons);
+        std::string described = text;
+        if (keys.leftTrigger)
+            described += ", LT";
+        if (keys.rightTrigger)
+            described += ", RT";
+        const auto axis = [](keyboard::Axis a) { return a == keyboard::Axis::kNegative ? "-" : a == keyboard::Axis::kPositive ? "+" : "0"; };
+        if (keys.leftX != keyboard::Axis::kFree || keys.leftY != keyboard::Axis::kFree)
+            described += std::string(", left stick ") + axis(keys.leftX) + "," + axis(keys.leftY);
+        if (keys.rightX != keyboard::Axis::kFree || keys.rightY != keyboard::Axis::kFree)
+            described += std::string(", right stick ") + axis(keys.rightX) + "," + axis(keys.rightY);
+        return described;
+    }
 
     // A player's scripted presses (INPUT_SCRIPT, INPUT_SCRIPT2).
     struct Script
@@ -188,6 +218,11 @@ namespace
     {
         WORD buttons = 0; // AUTO_PRESS
         long long period = 2000, start = 0, count = -1;
+        // KEY_PRESS: its keys, as named, and its schedule.
+        std::vector<uint8_t> keys;
+        std::string keyNames;
+        long long keyPeriod = 2000, keyStart = 0, keyCount = -1;
+        bool keysLogged = false;
         Script scripts[2]{ Script(std::getenv(GAME_PREFIX "_INPUT_SCRIPT")), Script(std::getenv(GAME_PREFIX "_INPUT_SCRIPT2")) };
         // A rollback test's predicted presses for player 2 (DEBUG_ROLLBACK_PREDICT, netplay/rollback_test.h).
         Script predicted{ std::getenv(GAME_PREFIX "_DEBUG_ROLLBACK_PREDICT") };
@@ -208,8 +243,40 @@ namespace
                 if (end && *end == ',')
                     count = strtoll(end + 1, &end, 10);
             }
+            if (const char* setting = std::getenv(GAME_PREFIX "_KEY_PRESS"))
+            {
+                const std::string text = setting;
+                const size_t comma = text.find(',');
+                keyNames = text.substr(0, comma);
+                for (size_t at = 0; at <= keyNames.size();)
+                {
+                    const size_t plus = std::min(keyNames.find('+', at), keyNames.size());
+                    const std::string name = keyNames.substr(at, plus - at);
+                    at = plus + 1;
+                    if (const int key = keyboard::KeyNamed(name); key >= 0)
+                        keys.push_back(uint8_t(key));
+                    else if (!name.empty())
+                        LOG_WARN("input: KEY_PRESS has no key named %s", name.c_str());
+                }
+                char* end = comma == std::string::npos ? nullptr : const_cast<char*>(setting + comma);
+                if (end && *end == ',')
+                    keyPeriod = strtoll(end + 1, &end, 10);
+                if (end && *end == ',')
+                    keyStart = strtoll(end + 1, &end, 10);
+                if (end && *end == ',')
+                    keyCount = strtoll(end + 1, &end, 10);
+            }
         }
     };
+
+    // Whether a press on AUTO_PRESS's schedule (from `start`, `hold` long every `period`, `count` times; -1: forever) is
+    // held at `now`.
+    bool Due(long long now, long long start, long long period, long long count, long long hold)
+    {
+        const long long elapsed = now - start;
+        period = std::max(period, 2 * hold);
+        return elapsed >= 0 && elapsed % period < hold && (count < 0 || elapsed / period < count);
+    }
 
     VirtualInput& Virtual()
     {
@@ -245,37 +312,38 @@ namespace
     bool ApplyVirtualInput(uint32_t user, XINPUT_GAMEPAD& pad)
     {
         bool active = false;
-        // Not while Alt is held: Alt+Enter switches fullscreen, and Enter is Start.
-        if (user == 0 && ui::GameWindowFocused() && !(GetAsyncKeyState(VK_MENU) & 0x8000))
-        {
-            for (const KeyBinding& binding : kKeyBindings)
-            {
-                if (GetAsyncKeyState(binding.key) & 0x8000)
-                {
-                    pad.wButtons |= binding.button;
-                    active = true;
-                }
-            }
-            if (GetAsyncKeyState('1') & 0x8000)
-                pad.bLeftTrigger = 255, active = true;
-            if (GetAsyncKeyState('3') & 0x8000)
-                pad.bRightTrigger = 255, active = true;
-        }
-
         VirtualInput& input = Virtual();
         const long long now = input.frames
             ? (long long)netplay::Frame()
             : std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - input.origin).count();
         const long long hold = input.frames ? 6 : 100;
-        if (user == 0 && input.buttons)
+        if (user == 0)
         {
-            const long long elapsed = now - input.start;
-            const long long period = std::max(input.period, 2 * hold);
-            if (elapsed >= 0 && elapsed % period < hold && (input.count < 0 || elapsed / period < input.count))
+            // The keyboard while the game's window has the focus, but not while Alt is held: Alt+Enter switches fullscreen,
+            // and Enter is Start. KEY_PRESS's keys as if held when it's due, with the focus or without it.
+            const bool focused = ui::GameWindowFocused() && !(GetAsyncKeyState(VK_MENU) & 0x8000);
+            const bool scripted = !input.keys.empty() && Due(now, input.keyStart, input.keyPeriod, input.keyCount, hold);
+            const auto pressed = [&](uint8_t key) { return std::find(input.keys.begin(), input.keys.end(), key) != input.keys.end(); };
+            if (focused || scripted)
             {
-                pad.wButtons |= input.buttons;
-                active = true;
+                const keyboard::Pad keys = keyboard::Poll(settings::Keys(), [&](uint8_t key) {
+                    return (focused && (GetAsyncKeyState(key) & 0x8000)) || (scripted && pressed(key));
+                });
+                ApplyKeys(keys, pad);
+                active = active || keys.any;
             }
+            if (scripted && !input.keysLogged)
+            {
+                input.keysLogged = true;
+                const keyboard::Pad keys = keyboard::Poll(settings::Keys(), pressed);
+                LOG_INFO("input: keys %s press %s", input.keyNames.c_str(), Described(keys).c_str());
+            }
+        }
+
+        if (user == 0 && input.buttons && Due(now, input.start, input.period, input.count, hold))
+        {
+            pad.wButtons |= input.buttons;
+            active = true;
         }
         // Each scripted press is logged when it starts, with the game frame (for turning scripts into frames).
         const std::optional<uint64_t> fightFrame = netplay::FightFrame();
@@ -334,13 +402,17 @@ namespace
             return connected;
         if (!connected)
             state = XINPUT_STATE{};
-        // Packet numbers must change whenever the state does.
+        // Packet numbers must change whenever the state does: the buttons and the sticks, which keys can move (the triggers,
+        // as before keys could, aren't counted).
         static std::atomic<DWORD> virtualPacket[2]{};
         static std::atomic<uint64_t> lastState[2]{}; // buttons and left stick
+        static std::atomic<uint32_t> lastRight[2]{}; // right stick
         ApplyVirtualInput(user, state.Gamepad);
         const uint64_t current = state.Gamepad.wButtons | (uint64_t(uint16_t(state.Gamepad.sThumbLX)) << 16) |
                                  (uint64_t(uint16_t(state.Gamepad.sThumbLY)) << 32);
-        if (current != lastState[user].exchange(current))
+        const uint32_t right = uint32_t(uint16_t(state.Gamepad.sThumbRX)) | (uint32_t(uint16_t(state.Gamepad.sThumbRY)) << 16);
+        const bool buttonsOrLeft = current != lastState[user].exchange(current), rightStick = right != lastRight[user].exchange(right);
+        if (buttonsOrLeft || rightStick)
             virtualPacket[user]++;
         state.dwPacketNumber += virtualPacket[user].load();
         return true;

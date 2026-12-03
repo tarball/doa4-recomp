@@ -105,6 +105,9 @@ namespace gpu
 
         Statistics g_statistics;
         std::unique_ptr<Renderer> g_renderer;
+#if GAME_SWIMSUITS
+        ShaderSubstitute g_shaderSubstitute = nullptr; // SetShaderSubstitute's, set before the game runs
+#endif
 
         // Recent type 3 packets: header, the first three data dwords and the buffer they came from.
         struct PacketRecord
@@ -565,6 +568,10 @@ namespace gpu
                 }
                 profile::Count(profile::Counter::kShaderLoads);
                 profile::Count(profile::Counter::kShaderLoadDwords, ucodeDwords);
+#if GAME_SWIMSUITS
+                if (g_shaderSubstitute)
+                    g_shaderSubstitute(type == 0 ? ShaderStage::kVertex : ShaderStage::kPixel, ucode, ucodeDwords);
+#endif
                 // Also in discarded frames: D3D loads a shader only when it changes, so the frames after them may draw
                 // with one these loaded.
                 if (g_renderer)
@@ -632,6 +639,11 @@ namespace gpu
                 {
                     swap.gameFrame = read();
                     swap.fightFrame = int64_t(read()) - 1;
+                    if (count >= 16)
+                    {
+                        swap.menuScreen = int64_t(read()) - 1;
+                        swap.menuFrame = read();
+                    }
                 }
                 swap.gammaRamp = g_gammaRamp;
                 if (g_gammaRampChanged)
@@ -1136,6 +1148,13 @@ namespace gpu
     {
         g_renderer = std::move(renderer);
     }
+
+#if GAME_SWIMSUITS
+    void SetShaderSubstitute(ShaderSubstitute substitute)
+    {
+        g_shaderSubstitute = substitute;
+    }
+#endif
 
     uint32_t Register(uint32_t index)
     {

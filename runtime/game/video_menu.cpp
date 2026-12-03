@@ -162,7 +162,7 @@ namespace
             nullptr,
             [](uint32_t choice) {
                 return choice == 0 ? Format("Renders at 1280x720, the original resolution.")
-                                   : Format("Renders at %ux%u, sharper but harder on the GPU.", 1280 * (choice + 1), 720 * (choice + 1));
+                                   : Format("Renders at %ux%u, sharper with higher GPU load.", 1280 * (choice + 1), 720 * (choice + 1));
             },
         },
         {
@@ -172,7 +172,7 @@ namespace
             [](uint32_t choice) { return Format("%ux", choice == 0 ? 2 : kSamples[choice]); },
             nullptr,
             [](uint32_t choice) {
-                return choice == 0 ? Format("Smooths polygon edges with 2x MSAA, as the original.")
+                return choice == 0 ? Format("Smooths polygon edges with 2x MSAA (the original setting).")
                                    : Format("Smooths polygon edges with %ux MSAA.", kSamples[choice]);
             },
         },
@@ -182,7 +182,10 @@ namespace
             [](settings::Graphics& graphics, uint32_t choice) { graphics.alphaToCoverage = choice != 0; },
             nullptr,
             [](uint32_t choice) { return choice ? kOn : kOff; },
-            [](uint32_t) { return Format("Smooths the edges of leaves and other cut-out shapes with MSAA."); },
+            [](uint32_t choice) {
+                return choice ? Format("Smooths foliage and other cut-out edges with MSAA.")
+                              : Format("Keeps foliage and cut-out edges as in the original.");
+            },
         },
         {
             "Texture Filtering", 5,
@@ -191,17 +194,45 @@ namespace
             [](uint32_t choice) { return Format("%ux", kAnisotropy[choice]); },
             [](uint32_t choice) { return choice == 0 ? kOff : 0u; },
             [](uint32_t choice) {
-                return choice == 0 ? Format("Filters textures as the original.")
+                return choice == 0 ? Format("Uses the original texture filtering.")
                                    : Format("Keeps textures sharp at an angle with %ux anisotropic filtering.", kAnisotropy[choice]);
+            },
+        },
+        {
+            "Sharp Text", 2,
+            [](const settings::Graphics& graphics) { return graphics.sharpText ? 1u : 0u; },
+            [](settings::Graphics& graphics, uint32_t choice) { graphics.sharpText = choice != 0; },
+            nullptr,
+            [](uint32_t choice) { return choice ? kOn : kOff; },
+            [](uint32_t choice) {
+                return choice ? Format("Scales text sharpness with the resolution.") : Format("Renders text at the original resolution.");
+            },
+        },
+        {
+            "Upscaled 2D Art", 2,
+            [](const settings::Graphics& graphics) { return graphics.upscale2d ? 1u : 0u; },
+            [](settings::Graphics& graphics, uint32_t choice) { graphics.upscale2d = choice != 0; },
+            nullptr,
+            [](uint32_t choice) { return choice ? kOn : kOff; },
+            [](uint32_t choice) {
+                return choice ? Format("Upscales icons, portraits, and menu art with xBR and bilateral filtering.")
+                              : Format("Renders icons, portraits, and menu art at the original resolution.");
             },
         },
     };
     constexpr uint32_t kHostRows = uint32_t(std::size(kOptions));
 
-    // The text y of a row (in DOA4's 720x480 menu space): DOA4's rows from 304, 24 apart, with the host's above.
+    // The text y of a row (in DOA4's 720x480 menu space): DOA4's rows from 304, 24 apart, as the game draws them, and the
+    // host's above them as far apart as their panels are, so that their labels and values sit in their panels as
+    // Gamma's do. The row layout spaces the panels in a space 720 wide and 16:9, which they're drawn from at 16/9 in
+    // 1280x720 and the text at 3/2: VIDEO's 20 is 23.7 in the text's space (32/27 of it, rounded here), where 24 put
+    // each row's text 0.44 pixels (at 720p) higher in its panel than the row's below, Fullscreen's 3 pixels.
     int32_t RowY(uint32_t row)
     {
-        return 304 + 24 * (int32_t(row) - int32_t(kHostRows));
+        if (row >= kHostRows)
+            return 304 + 24 * int32_t(row - kHostRows);
+        const int32_t above = int32_t(kHostRows - row) * int32_t(LoadU16(kRowLayout + 12));
+        return 304 - (above * 64 + 27) / 54;
     }
 
     uint32_t ValueText(PPCContext& ctx, uint8_t* base, const Option& option, uint32_t choice)

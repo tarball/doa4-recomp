@@ -980,8 +980,12 @@ float4 XeMinMaxFactors(float4 color, uint factors)
                 }
             }
 
+            // Sharper 2D's palette lookup bypassed: the colors the index fetch read (the coordinates above go unused).
+            const bool paletteLookup = opcode == FetchOpcode::kTextureFetch && !m_vertex && fetch.TextureConstantIndex() == m_options.paletteFetch;
             std::string result;
-            if (opcode == FetchOpcode::kTextureFetch)
+            if (paletteLookup)
+                result = "xe_palette_texel";
+            else if (opcode == FetchOpcode::kTextureFetch)
             {
                 const std::string bias = FloatLiteral(fetch.LodBias());
                 if (fetch.UseRegisterLod())
@@ -1015,6 +1019,11 @@ float4 XeMinMaxFactors(float4 color, uint factors)
                 Unsupported(Format("unsupported texture fetch opcode %u", uint32_t(opcode)));
             }
             Line("float4 xe_texel = " + result + ";");
+            if (opcode == FetchOpcode::kTextureFetch && !m_vertex && fetch.TextureConstantIndex() < 32 &&
+                ((m_options.distanceFieldFetches >> fetch.TextureConstantIndex()) & 1))
+                Line("xe_texel = XeDistanceCoverage(xe_texel);");
+            if (opcode == FetchOpcode::kTextureFetch && !m_vertex && fetch.TextureConstantIndex() == m_options.paletteIndexFetch)
+                Line("xe_palette_texel = xe_texel;");
             CheckFetched("xe_texel", fetch.DstSwizzle(), kDebugNonFiniteTexels);
             if (m_debugShow && DebugShowSetting().mode == 't' && fetch.TextureConstantIndex() == DebugShowSetting().index)
                 Line("xe_debug_show = xe_texel;");
@@ -1239,6 +1248,19 @@ float4 XeMinMaxFactors(float4 color, uint factors)
             if (m_options.debugNan)
                 source += "#define XE_DEBUG_NAN 1\n";
             source += kHlslCommon;
+            if (!m_vertex && m_options.distanceFieldFetches)
+            {
+                // Coverage from a distance field: each component's distance in pixels from the outline (0.5), by the
+                // field's rate across the screen, plus a half, so the outline is smoothed over a pixel. Components the
+                // fetch's swizzle makes 0 or 1 stay so.
+                source += R"(
+float4 XeDistanceCoverage(float4 xe_d)
+{
+    float4 xe_dx = ddx(xe_d), xe_dy = ddy(xe_d);
+    return saturate((xe_d - 0.5) / max(sqrt(xe_dx * xe_dx + xe_dy * xe_dy), 1.0e-6) + 0.5);
+}
+)";
+            }
             // DEBUG_NAN: the shader's hash, for its counts.
             const std::string hash = Format("uint2(0x%08Xu, 0x%08Xu)", uint32_t(m_shader.hash), uint32_t(m_shader.hash >> 32));
             static const char* kComponents = "xyzw";
@@ -1336,6 +1358,8 @@ float4 XeMinMaxFactors(float4 color, uint factors)
                     source += "XePixelOutput main(XePixelInput xe_input)\n{\n";
                 }
                 source += prologue;
+                if (m_options.paletteIndexFetch != UINT32_MAX)
+                    source += "    float4 xe_palette_texel = float4(0.0, 0.0, 0.0, 0.0);\n";
                 source += "    float4 xe_color[4] = { float4(0.0, 0.0, 0.0, 0.0), float4(0.0, 0.0, 0.0, 0.0), float4(0.0, 0.0, 0.0, 0.0), float4(0.0, 0.0, 0.0, 0.0) };\n";
                 source += "    float4 xe_depth_export = float4(xe_input.position.z, 0.0, 0.0, 0.0);\n";
                 if (m_debugShow)

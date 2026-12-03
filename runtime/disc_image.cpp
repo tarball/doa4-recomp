@@ -192,7 +192,7 @@ namespace disc
         // When memory runs out making the game with the patch, which isn't the patch's fault.
         std::string OutOfMemory(const Version& version)
         {
-            return std::string("There isn't memory enough to play ") + version.described + " with its version patch.";
+            return std::string("Not enough memory to load ") + version.described + " with its version patch.";
         }
 
         // The other version's executable made into the supported version's with its patch, and its files composed.
@@ -203,7 +203,7 @@ namespace disc
             std::vector<uint8_t> bytes;
             if (!ReadWholeFile(patchFile, bytes))
             {
-                problem = std::string("Missing patch for ") + version.name + " disc (" + version.patch + ")";
+                problem = std::string("Missing version patch for the ") + version.name + " disc (" + version.patch + "). Extract the release again.";
                 return Check::kOtherVersion;
             }
             // What's wrong with the patch (`where` in it, then why): it's damaged, unless memory ran out.
@@ -256,7 +256,7 @@ namespace disc
                     continue;
                 const std::string path = DiscPath(piece.name);
                 const std::unique_ptr<vfs::File> source = OpenDiscFile(*device, path);
-                const std::string wrong = "The disc image's " + piece.name + " isn't " + version.described + "'s: the disc image may be damaged.";
+                const std::string wrong = "The disc image's " + piece.name + " doesn't match " + version.described + ". The disc image may be damaged.";
                 if (!source || source->Info().size != piece.sourceSize)
                 {
                     problem = wrong;

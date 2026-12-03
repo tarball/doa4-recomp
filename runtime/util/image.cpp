@@ -67,4 +67,46 @@ namespace util
             CoUninitialize();
         return ok;
     }
+
+    bool EncodePng(const uint8_t* bgra, uint32_t width, uint32_t height, std::vector<uint8_t>& png)
+    {
+        using Microsoft::WRL::ComPtr;
+        png.clear();
+        if (!bgra || !width || !height || width > 16384 || height > 16384)
+            return false;
+        const HRESULT initialized = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        bool ok = false;
+        {
+            ComPtr<IWICImagingFactory> factory;
+            ComPtr<IStream> stream;
+            ComPtr<IWICBitmapEncoder> encoder;
+            ComPtr<IWICBitmapFrameEncode> frame;
+            WICPixelFormatGUID format = GUID_WICPixelFormat32bppBGRA;
+            if (SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory))) &&
+                SUCCEEDED(CreateStreamOnHGlobal(nullptr, TRUE, &stream)) &&
+                SUCCEEDED(factory->CreateEncoder(GUID_ContainerFormatPng, nullptr, &encoder)) &&
+                SUCCEEDED(encoder->Initialize(stream.Get(), WICBitmapEncoderNoCache)) && SUCCEEDED(encoder->CreateNewFrame(&frame, nullptr)) &&
+                SUCCEEDED(frame->Initialize(nullptr)) && SUCCEEDED(frame->SetSize(width, height)) && SUCCEEDED(frame->SetPixelFormat(&format)) &&
+                format == GUID_WICPixelFormat32bppBGRA &&
+                SUCCEEDED(frame->WritePixels(height, width * 4, width * height * 4, const_cast<BYTE*>(bgra))) && SUCCEEDED(frame->Commit()) &&
+                SUCCEEDED(encoder->Commit()))
+            {
+                HGLOBAL memory = nullptr;
+                STATSTG stat{};
+                if (SUCCEEDED(stream->Stat(&stat, STATFLAG_NONAME)) && SUCCEEDED(GetHGlobalFromStream(stream.Get(), &memory)) && memory &&
+                    stat.cbSize.QuadPart <= GlobalSize(memory))
+                {
+                    if (const void* bytes = GlobalLock(memory))
+                    {
+                        png.assign(static_cast<const uint8_t*>(bytes), static_cast<const uint8_t*>(bytes) + size_t(stat.cbSize.QuadPart));
+                        GlobalUnlock(memory);
+                        ok = !png.empty();
+                    }
+                }
+            }
+        }
+        if (SUCCEEDED(initialized))
+            CoUninitialize();
+        return ok;
+    }
 }

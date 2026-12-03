@@ -140,7 +140,9 @@ namespace
     //   [0] XE_SWAP header  [1] 'SWAP'  [2] front buffer physical address  [3] width  [4] height
     //   [5..10] the front buffer's texture fetch constant (format, tiling, pitch; base address made
     //   physical)  [11] 'FRAM'  [12] the game frame presenting  [13] its fight frame + 1, or 0 outside a fight
-    //   (netplay::Frame, FightFrame: for frame dumps that count fight frames)  [14..63] NOPs
+    //   (netplay::Frame, FightFrame: for frame dumps that count fight frames)  [14] its menu screen's number + 1, or 0
+    //   outside one, and [15] its frame there (netplay::MenuFrame: for frame dumps that count a screen's frames)
+    //   [16..63] NOPs
     uint32_t VdSwap(be<uint32_t>* buffer, const be<uint32_t>* fetchConstant, uint32_t, uint32_t, uint32_t, const be<uint32_t>* frontBuffer,
         const be<uint32_t>* /*textureFormat*/, const be<uint32_t>* /*colorSpace*/, const be<uint32_t>* width, const be<uint32_t>* height)
     {
@@ -162,7 +164,10 @@ namespace
         buffer[12] = uint32_t(netplay::Frame());
         const std::optional<uint64_t> fightFrame = netplay::FightFrame();
         buffer[13] = fightFrame ? uint32_t(*fightFrame + 1) : 0;
-        for (int i = 14; i < 64; i++)
+        const std::optional<std::pair<uint32_t, uint32_t>> menuFrame = netplay::MenuFrame();
+        buffer[14] = menuFrame ? menuFrame->first + 1 : 0;
+        buffer[15] = menuFrame ? menuFrame->second : 0;
+        for (int i = 16; i < 64; i++)
             buffer[i] = gpu::kType2Nop;
         gpu::NoteSwapRecorded();
         return 0;

@@ -33,4 +33,7 @@ namespace game
     // At each frame boundary, after netplay's: everything unlocked in memory while a session's machine is in Versus, or
     // with DEBUG_UNLOCK_ALL=1, and the save's own unlocks again after (unlocks.cpp).
     void UpdateUnlocks();
+    // At each frame boundary, after netplay's, with DOAX2's swimsuits (GAME_SWIMSUITS, swimsuits.cpp): once the picks are
+    // over, the loader slots still holding a swimsuit are put aside, so that nothing takes them by their content.
+    void UpdateSwimsuits();
 }

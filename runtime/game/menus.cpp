@@ -2,8 +2,8 @@
 // ANALYSIS.md, Phase 6).
 //
 // The mode task (task slot 0, sub_82402BF8) runs the game's phases from a table at 0x82C5A098 (enter, update and leave
-// functions, 12 bytes a phase), the phase at 0x830AD1B2 and the next at 0x830AD3BB: 0 boots (the logos and the intro
-// movie; sub_82403518 waits for files), 1 the title (sub_82403700, sub_82403800), 3 the front end (sub_82403950 starts
+// functions, 12 bytes a phase), the phase at 0x830AD1B2 and the next at 0x830AD3BB: 0 boots (the warning screen and the
+// intro movie, sub_82403518: intro.cpp), 1 the title (sub_82403700, sub_82403800), 3 the front end (sub_82403950 starts
 // the scene manager), 4 a fight (sub_82403BB0 starts its main task), 7 and 8 on the way from a fight back to the front
 // end.
 //

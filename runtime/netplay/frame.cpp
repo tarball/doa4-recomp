@@ -21,6 +21,7 @@
 #include <xxhash.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -44,8 +45,10 @@ namespace netplay
         // flow (main thread), and the current fight's frame, or ~0 outside one, which the game's worker threads read too.
         std::optional<Segment> g_segment;
         uint32_t g_fights = 0, g_screens = 0;
+        std::array<uint32_t, 16> g_screenIds{}; // the last menu screens' identities, by number (MenuScreenId)
         bool g_flow = false;
         std::atomic<uint64_t> g_fightFrame{ ~0ull };
+        std::atomic<uint64_t> g_menuFrame{ ~0ull }; // a menu screen's number above its frame (MenuFrame), or ~0 outside one
         PPCContext* g_boundaryContext = nullptr;      // during a boundary (main thread)
         // The main thread's work a frame (LastFrameWork): the last boundary's end, the main thread's waits for the GPU
         // then, whether the frame after it was a replay's, and the last frame's work (main thread).
@@ -242,7 +245,22 @@ namespace netplay
         // break (a screen loaded again is another segment). A fight belongs to the multiplayer flow if the game was in
         // it as the fight started (it stays in it through the fight); a menu screen if the game says so, and while a
         // screen loads or leaves, the flow is as the game says if it can tell, or else as it was.
+        void UpdateSegmentState(uint64_t frame);
+
+        // The current menu screen's segment number and frame, for other threads (MenuFrame).
+        void PublishMenuFrame()
+        {
+            g_menuFrame.store(g_segment && !g_segment->fight ? uint64_t(g_segment->number) << 32 | g_segment->frame : ~0ull,
+                std::memory_order_relaxed);
+        }
+
         void UpdateSegment(uint64_t frame)
+        {
+            UpdateSegmentState(frame);
+            PublishMenuFrame();
+        }
+
+        void UpdateSegmentState(uint64_t frame)
         {
             const GameState* game = GetGameState();
             if (!game || !game->fightState)
@@ -291,6 +309,7 @@ namespace netplay
                 g_segment->frame++;
             else
             {
+                g_screenIds[g_screens % g_screenIds.size()] = menu.screen;
                 g_segment = Segment{ false, g_screens++, 0, menu.screen, g_flow };
                 LOG_INFO("Netplay: menu screen %u (%03X): its first frame past its loading, frame %llu%s", g_segment->number, menu.screen,
                     (unsigned long long)frame, g_flow ? ", in the multiplayer flow" : "");
@@ -388,6 +407,7 @@ namespace netplay
             if (g_segment->fight)
                 g_fightFrame.store(g_segment->frame, std::memory_order_relaxed);
         }
+        PublishMenuFrame();
         g_frame.store(frame, std::memory_order_relaxed);
     }
 
@@ -399,9 +419,29 @@ namespace netplay
         return frame;
     }
 
+    std::optional<std::pair<uint32_t, uint32_t>> MenuFrame()
+    {
+        const uint64_t frame = g_menuFrame.load(std::memory_order_relaxed);
+        if (frame == ~0ull)
+            return std::nullopt;
+        return std::make_pair(uint32_t(frame >> 32), uint32_t(frame));
+    }
+
     std::optional<Segment> CurrentSegment()
     {
         return g_segment;
+    }
+
+    uint32_t MenuScreens()
+    {
+        return g_screens;
+    }
+
+    std::optional<uint32_t> MenuScreenId(uint32_t number)
+    {
+        if (number >= g_screens || g_screens - number > g_screenIds.size())
+            return std::nullopt;
+        return g_screenIds[number % g_screenIds.size()];
     }
 
     bool InFlow()

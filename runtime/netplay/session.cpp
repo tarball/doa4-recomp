@@ -1872,7 +1872,7 @@ namespace netplay::session
             if (g_session.state == State::kEnded)
                 return;
             End(why.c_str(), Leaving::kApart);
-            ShowStatus("netplay: " + why + "; the game closes", true);
+            ShowStatus("Netplay ended: " + why + " (closing)", true);
         }
 
         // A segment packet from the other machine: inputs and checksums of its segment, wherever this one is.
@@ -2161,7 +2161,7 @@ namespace netplay::session
                 {
                     LOG_ERROR("Netplay: the host at %s (%s) can't play with this machine: %s", s.peerName.c_str(),
                         Text(welcome.identity.machine, sizeof(welcome.identity.machine)).c_str(), why.c_str());
-                    End("the host's game isn't the same");
+                    End("game version mismatch with host");
                     return;
                 }
                 s.seed = welcome.seed;
@@ -2184,7 +2184,7 @@ namespace netplay::session
                 LOG_ERROR("Netplay: the host at %s (%s) refused to play with this machine: %s", s.peerName.c_str(),
                     Text(refuse.identity.machine, sizeof(refuse.identity.machine)).c_str(),
                     why.empty() ? "it says the games aren't the same" : why.c_str());
-                End("the host refused this machine");
+                End("connection refused by host (version or mode mismatch)");
                 return;
             }
             default:
@@ -2233,8 +2233,8 @@ namespace netplay::session
                 if (Leaving(bye.reason) == Leaving::kApart)
                 {
                     LOG_WARN("Netplay: the other machine found the two games out of step in the flow");
-                    s.endReason = "the other machine found the two games out of step";
-                    ShowStatus("netplay: " + s.endReason + "; the game closes", true);
+                    s.endReason = "desync detected by the other player";
+                    ShowStatus("Netplay ended: " + s.endReason + " (closing)", true);
                 }
                 else
                 {
@@ -2275,7 +2275,7 @@ namespace netplay::session
             Session& s = g_session;
             if (s.state == State::kConnecting && identity::DiscHashFailed())
             {
-                End("this machine can't read its disc image's files to identify them (a damaged or cut disc image?)");
+                End("couldn't verify disc image files (the image may be damaged or incomplete)");
                 return;
             }
             if (s.state != State::kConnecting || s.host || Clock::now() - s.lastHello < kHelloInterval || !LocalIdentity())
@@ -2295,7 +2295,7 @@ namespace netplay::session
             if (s.state == State::kConnected && now - s.lastArrival >= kSilenceLimit)
             {
                 char why[96];
-                snprintf(why, sizeof(why), "nothing came from the other player's game for %.0f s", SecondsBetween(s.lastArrival, now));
+                snprintf(why, sizeof(why), "connection lost (no response for %.0f s)", SecondsBetween(s.lastArrival, now));
                 End(why);
             }
         }
@@ -2333,7 +2333,7 @@ namespace netplay::session
             if (WSAStartup(MAKEWORD(2, 2), &data) != 0)
             {
                 LOG_ERROR("Netplay: Winsock didn't start");
-                s.endReason = "the network didn't start";
+                s.endReason = "failed to initialize networking";
                 return;
             }
             s.socket = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
@@ -2368,7 +2368,7 @@ namespace netplay::session
                 if (colon == std::string::npos || inet_pton(AF_INET, target.substr(0, colon).c_str(), &s.peer.sin_addr) != 1)
                 {
                     LOG_ERROR("Netplay: NETPLAY=join:<address>:<port> needs an IPv4 address, not \"%s\"", target.c_str());
-                    s.endReason = "NETPLAY's address isn't right";
+                    s.endReason = "invalid netplay address";
                     return;
                 }
                 s.peer.sin_port = htons(uint16_t(strtoul(target.c_str() + colon + 1, nullptr, 10)));
@@ -2380,7 +2380,7 @@ namespace netplay::session
             else
             {
                 LOG_ERROR("Netplay: NETPLAY is host:<port> or join:<address>:<port>, not \"%s\"", setting.c_str());
-                s.endReason = "NETPLAY isn't right";
+                s.endReason = "invalid netplay configuration";
                 return;
             }
             if (bind(s.socket, reinterpret_cast<const sockaddr*>(&local), sizeof(local)) != 0)
@@ -2664,7 +2664,7 @@ namespace netplay::session
                 if (fresh && (Where(s.peerWhere.where) == Where::kOwnTime || Where(s.peerWhere.where) == Where::kBetween))
                     stuckSince = now;
                 if (now - stuckSince >= kWaitLimit)
-                    End("the host's input delays didn't come");
+                    End("timed out waiting for host setup");
             }
             SetWhere(Where::kInSegment);
             if (const double waited = SecondsBetween(start, Clock::now()); s.state == State::kConnected && waited >= 0.1)
@@ -2932,7 +2932,7 @@ namespace netplay::session
                     s.fightLeft = s.fightSeen ? int64_t(s.lastFightNumber) + 1 : 0;
                 // On screen too: the window's title isn't seen in fullscreen.
                 ui::notices::Notice notice;
-                notice.heading = "Netplay: the game closes in " +
+                notice.heading = "Netplay ended — closing in " +
                     std::to_string(std::chrono::duration_cast<std::chrono::seconds>(kCloseDelay).count()) + " seconds";
                 notice.text = s.endReason;
                 if (!notice.text.empty())
@@ -2940,7 +2940,7 @@ namespace netplay::session
                 notice.frames = uint32_t(std::chrono::duration_cast<std::chrono::milliseconds>(kCloseDelay).count() * 60 / 1000);
                 ui::notices::Show(std::move(notice));
             }
-            ShowStatus("netplay: " + s.endReason + "; the game closes", true);
+            ShowStatus("Netplay ended: " + s.endReason + " (closing)", true);
             // The session was what the game ran for (it went straight into Versus): once the player has been told, it
             // closes, as the player would close it (main.cpp: the settings saved, the process ended). Any save the game
             // was writing has finished: a session's frame boundary waits for its asynchronous work (frame.h).
@@ -2977,16 +2977,16 @@ namespace netplay::session
             if (s.state == State::kConnecting)
             {
                 if (s.host)
-                    snprintf(text, sizeof(text), "netplay: waiting for player 2 to join");
+                    snprintf(text, sizeof(text), "Netplay: Waiting for Player 2...");
                 else
-                    snprintf(text, sizeof(text), "netplay: joining %s", s.peerName.c_str());
+                    snprintf(text, sizeof(text), "Netplay: Connecting to %s...", s.peerName.c_str());
             }
             else if (syncingIn)
-                snprintf(text, sizeof(text), "netplay: waiting for the other player to enter %s (%.0f s)", flowName, SecondsBetween(waitStart, Clock::now()));
+                snprintf(text, sizeof(text), "Netplay: Waiting for opponent to enter %s (%.0f s)", flowName, SecondsBetween(waitStart, Clock::now()));
             else if (waiting && Clock::now() - waitStart >= kWaitNotice)
-                snprintf(text, sizeof(text), "netplay: waiting for the other player (%.0f s)", SecondsBetween(waitStart, Clock::now()));
+                snprintf(text, sizeof(text), "Netplay: Waiting for opponent (%.0f s)", SecondsBetween(waitStart, Clock::now()));
             else
-                snprintf(text, sizeof(text), "netplay: player %d with %s, round trip %.0f ms", s.host ? 1 : 2, s.peerName.c_str(),
+                snprintf(text, sizeof(text), "Netplay: P%d vs %s (%.0f ms)", s.host ? 1 : 2, s.peerName.c_str(),
                     s.roundTripMicroseconds / 1000.0);
             ShowStatus(text);
         }
@@ -3060,7 +3060,7 @@ namespace netplay::session
                 else if (now - apartSince >= kApartLimit)
                 {
                     char why[192];
-                    snprintf(why, sizeof(why), "the games went separate ways: this machine waits in %s and the other in %s",
+                    snprintf(why, sizeof(why), "games went out of sync (local: %s, remote: %s)",
                         Named(step.key, step.screen).c_str(), Named(s.peerWhere.key, s.peerWhere.screen).c_str());
                     Apart(why);
                     break;
@@ -3073,7 +3073,7 @@ namespace netplay::session
                 if (now - stuckSince >= kWaitLimit)
                 {
                     char why[128];
-                    snprintf(why, sizeof(why), "the other player's input stopped coming for %.0f s", SecondsBetween(boundary, now));
+                    snprintf(why, sizeof(why), "timed out waiting for opponent's input (%.0f s)", SecondsBetween(boundary, now));
                     End(why);
                 }
             }

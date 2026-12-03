@@ -1,8 +1,8 @@
 Dead or Alive 4 for PC ({{VERSION}})
 
 An unofficial PC port of the Xbox 360 game, made by static recompilation. It doesn't include any of the game's
-files: you need your own Dead or Alive 4 disc image to play, Dead or Alive 4 (Rev 1) (USA, Europe), or the original
-1.0 disc, which this release updates to Rev 1 as it plays.
+files: you need your own Dead or Alive 4 (USA, Europe) disc image to play. The original and Rev 1 discs are both
+supported.
 
 
 HOW TO INSTALL
@@ -13,7 +13,8 @@ HOW TO INSTALL
    isn't signed, so Windows doesn't recognize it.
 3. Select your disc image, choose Play or Netplay, then press Launch.
 
-The game compiles its shaders the first time it needs them, so some scenes can appear a moment late until then.
+Shaders are compiled the first time they're needed, so some objects or effects may briefly pop in during your first
+playthrough.
 
 
 REQUIREMENTS
@@ -27,14 +28,16 @@ REQUIREMENTS
   - AMD: GCN (Radeon HD 7700 series, 2012) or newer
   - Intel: Skylake (HD Graphics 510 and up, 6th generation Core, 2015) or newer
 - Disk space: about 400 MB
-- The game: your Dead or Alive 4 disc image (.iso, a full dump or an XISO): Dead or Alive 4 (Rev 1) (USA, Europe),
-  or the original 1.0 disc. With the 1.0 disc, the game's Chinese and Korean text lacks many characters.
+- The game: your Dead or Alive 4 (USA, Europe) disc image (.iso, a full dump or an XISO), the original or Rev 1.
+  With the original disc, the game's Chinese and Korean text lacks many characters.
+- Optional: your Dead or Alive Xtreme 2 (USA) disc image, for DOAX2 Costumes (below).
 
 
 CONTROLS
 
 An Xbox controller or any XInput controller works. PlayStation controllers need a tool such as DS4Windows or Steam
-Input.
+Input. The keyboard maps to Player 1's controller. You can customize any button, trigger, or stick in the launcher under
+Options > Keyboard.
 
   Controller                Keyboard
   D-pad                     Arrow keys or W A S D
@@ -47,6 +50,8 @@ Input.
   Start                     Enter
   Back                      Backspace
 
+On the title screen, Back (Backspace by default) quits to the desktop, as the bottom right of the screen shows.
+
 
 GRAPHICS OPTIONS
 
@@ -57,26 +62,61 @@ SETTINGS > VIDEO has the PC's options above the game's own Gamma, Brightness and
   Anti-Aliasing       2x (the original), 4x or 8x MSAA
   Alpha to Coverage   Off or on: smooths the edges of leaves and other cut-out shapes
   Texture Filtering   Off (the original) or 2x to 16x anisotropic
+  Sharp Text          On or off (original): keeps text crisp at resolutions above 1x
+  Upscaled 2D Art     On or off (original): upscales icons, portraits, and menu art with
+                      sharper edges above 1x
 
-Xbox Live isn't available, so DOA Online can't connect. Netplay plays Versus with another PC instead.
+These settings are also available in the launcher under Options > Graphics and Enhancements. Under Enhancements, setting
+Intro Videos to Skip boots straight to the title screen (skipping the warning screen and Team NINJA intro).
+
+
+DOAX2 COSTUMES (SWIMSUITS)
+
+With your own Dead or Alive Xtreme 2 (USA) disc image, the nine returning female fighters (Tina, Kasumi, Helena, Kokoro,
+Lei Fang, Ayane, La Mariposa, Christie, and Hitomi) can wear swimsuits from DOAX2. To enable them, open
+Options > Enhancements in the launcher, turn on DOAX2 Costumes, and select your DOAX2 disc image.
+
+In Character Select:
+- On a supported character's costume list, press Left or Right to open her DOAX2 swimsuits (shown on the bottom bar as
+  DOAX2 Costumes after two arrows).
+- Browse with Left/Right, switch designer tabs with LB/RB, confirm with A, or return to the standard costume list with B.
+- Each character's menu reopens on her last-used swimsuit.
+- Both players can pick the same character in different swimsuits, but neither can pick the exact swimsuit the other
+  player is wearing -- and if one player selects her base swimsuit slot as a normal costume, the other player can only
+  browse her DOAX2 swimsuits.
+
+Swimsuits are converted on the fly from your disc image, and menu thumbnails are generated and cached the first time you
+open a character's menu (taking a few seconds). No DOAX2 assets are included in this release. Currently only the USA
+disc is supported. Netplay sessions always use the original costumes, whether DOAX2 Costumes is on or off.
+
+
+ACHIEVEMENTS
+
+Achievements unlock as you play with an on-screen notification. Click Achievements in the launcher to view all
+achievements and unlock timestamps, or check Show hidden achievements to reveal secret ones early. DOA Online
+achievements require Xbox Live (unavailable), and netplay sessions don't unlock achievements.
+
+
+XBOX LIVE
+
+Xbox Live isn't available, so DOA Online can't connect. Use Netplay for Versus matches with another PC instead.
 
 
 NETPLAY
 
-Netplay plays Versus with another PC, over the internet or a local network. In the launcher, both players choose
-Netplay:
+Netplay lets you play Versus with another PC over LAN or the internet. In the launcher, both players select Netplay:
 
-- The host chooses Host and a UDP port (7000 unless changed). To play over the internet, forward that port to the
-  host's PC on its router.
-- The other player chooses Join and types the host's address and port.
-- Both choose the same for Fights: Rollback, the default, which plays better over the internet, or Lockstep, which
-  waits for both players' moves every frame.
+- The host selects Host and a UDP port (7000 by default). For internet play, forward that port to the host's PC on the
+  router.
+- The other player selects Join and enters the host's address and port.
+- Both players must choose the same Netcode mode: Rollback (default, best over the internet) or Lockstep (waits for both
+  players' inputs every frame).
 
-Once both games have started, they go straight into Versus, with the host's rules and every character, costume and
-stage unlocked (your save is left as it is). Each player keeps their own button layout. To stop, close the game: the
-other player's game says so and closes too.
+Once both games start, they go straight into Versus using the host's rules, with every character, costume, and stage
+unlocked (your save is left untouched). Each player keeps their own button layout. To end a session, close the game;
+the other player will be notified and their game will close automatically.
 
-Both players need the same release. A 1.0 disc and a Rev 1 disc play each other.
+Both players must use the same release version. Original (1.0) and Rev 1 discs are compatible with each other.
 
 
 UPDATING
@@ -90,8 +130,8 @@ move them to a new install. To uninstall, delete this folder.
 FAQ
 
 The launcher says my disc image isn't supported:
-  The port plays the Rev 1 (USA, Europe) disc and the original 1.0 disc. Check that the image is of Dead or Alive 4
-  (USA, Europe), that it's a .iso (a full dump or an XISO; not a zip or a folder of the disc's files), and that it
+  The port plays the original and Rev 1 discs of Dead or Alive 4 (USA, Europe). Check that the image is one of them,
+  that it's a .iso (a full dump or an XISO; not a zip or a folder of the disc's files), and that it
   hasn't been modified. If it says the 1.0 disc's version patch is missing or damaged, extract the release again:
   doa4_1.0.vpatch is part of it.
 

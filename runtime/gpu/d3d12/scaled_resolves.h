@@ -30,6 +30,8 @@ namespace gpu::d3d12
         void NoteWritten(uint32_t physical, uint32_t length, uint32_t log2Bpp);
         // Whether every page of [physical, physical + length) has a current copy with texels of 2^log2Bpp bytes.
         bool Covers(uint32_t physical, uint32_t length, uint32_t log2Bpp) const;
+        // How many pages of [physical, physical + length) have one, and with `bits`, which (a bit each from the first page).
+        uint32_t CurrentPages(uint32_t physical, uint32_t length, uint32_t log2Bpp, std::vector<uint32_t>* bits = nullptr) const;
 
         bool Ready() const { return m_pool != nullptr; }
         D3D12_GPU_VIRTUAL_ADDRESS PoolAddress() const { return m_pool->GetGPUVirtualAddress(); }

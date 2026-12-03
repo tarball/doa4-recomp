@@ -41,6 +41,32 @@ set(GAME_SYSTEM_UI_NOTIFICATIONS 0)
 # netplay::GameState, runtime/netplay/game_state.h): DOA4 has one; DOAX2 doesn't (its online play would be an emulated
 # Xbox Live: ANALYSIS.md, Phase 8), so its launcher just plays.
 set(GAME_NETPLAY 1)
+# GAME_SKIP_INTRO: whether the launcher's Options window offers skipping the intro ([game] skip_intro in settings.ini,
+# runtime/settings.h), which needs a game layer that skips it: DOA4's starts at the title, without the warning screen and
+# the Team NINJA movie (runtime/game/intro.cpp); DOAX2 has none.
+set(GAME_SKIP_INTRO 1)
+# GAME_SWIMSUITS: whether the launcher's Options window offers Dead or Alive Xtreme 2's swimsuits on the girls both games
+# have, converted from the player's DOAX2 disc image at the game's start (settings.ini's [swimsuits],
+# runtime/swimsuit/swimsuits.h; analysis/doax2_swimsuits.md): DOA4's; DOAX2 has none.
+set(GAME_SWIMSUITS 1)
+# GAME_ONLINE_ACHIEVEMENTS: the title's achievements that only play on Xbox Live earns, which the port doesn't have
+# (IDs, and ranges first-last, with commas between): the launcher's Achievements window shows them apart. DOA4's are DOA
+# Online's.
+set(GAME_ONLINE_ACHIEVEMENTS "35-52")
+# GAME_KEYBOARD_INPUTS: the controller's inputs the launcher's Keyboard tab offers keys for (runtime/keyboard.h), those
+# the game's code reads (a key on another would do nothing): settings.ini's names, "dpad", "left_stick" and "right_stick"
+# for their four directions. DOA4 reads all of them (ANALYSIS.md, Phase 5, The Keyboard tab): the right stick moves a
+# fighter where neither the D-pad nor the left stick does and turns Watch mode's camera, the left stick's deflection
+# moves that camera too, and the clicks are Sparring's and the camera's.
+set(GAME_KEYBOARD_INPUTS "a b x y lb rb lt rt back start dpad left_stick left_stick_click right_stick right_stick_click")
+# GAME_LAUNCHER_ICON: the launcher's icon, its file's and its windows' (runtime/launcher/launcher.rc.in), or empty for
+# Windows' default. DOA4's is original art, a chrome 4.
+set(GAME_LAUNCHER_ICON "${CMAKE_SOURCE_DIR}/runtime/launcher/launcher.ico")
+# GAME_LAUNCHER_ART: whether the launcher's banner and background draw DOA4's motifs (runtime/launcher/theme.cpp:
+# sakura petals, a crimson damask, ice-blue ribbons), or, 0, their gradients plain. Whether the launcher stays shared
+# with DOAX2 or becomes each game's own is to be decided (ANALYSIS.md, Phase 5, Packaging, The launcher, The window,
+# Its metallic look).
+set(GAME_LAUNCHER_ART 1)
 
 # The LZMA SDK's decoder (below) is C, which clang-cl compiles too: C's compiler is C++'s unless one is named (build.cmd
 # names C++'s, and a build directory configured before C was one of the languages has only C++'s).
@@ -85,12 +111,19 @@ add_library(lzmadec STATIC third_party/lzma/LzmaDec.c)
 target_include_directories(lzmadec PUBLIC third_party/lzma)
 target_compile_options(lzmadec PRIVATE /w)
 
+# The converter of DOAX2's swimsuits into DOA4's costume models (runtime/swimsuit/tnmodel.h: tools/tnmodel.py's convert
+# in C++, byte for byte): bytes in, bytes out, a library of its own so that the launcher can link it too.
+add_library(tnmodel STATIC runtime/swimsuit/tnmodel.cpp)
+target_include_directories(tnmodel PUBLIC runtime)
+
 # Runtime: everything except main(), shared by the game executable and the tests.
 # An OBJECT library, not STATIC: import implementations override weak stubs, and a linker never
 # pulls a static library member just to replace a weak definition, so they'd be silently dropped.
 add_library(${GAME_PREFIX}Runtime OBJECT
     runtime/config.cpp
     runtime/settings.cpp
+    runtime/settings_file.cpp
+    runtime/keyboard.cpp
     runtime/disc_image.cpp
     runtime/version_patch.cpp
     runtime/crash_handler.cpp
@@ -101,6 +134,9 @@ add_library(${GAME_PREFIX}Runtime OBJECT
     runtime/module/crt_exports.cpp
     runtime/page_heap.cpp
     runtime/store_miss.cpp
+    runtime/swimsuit/breasts.cpp
+    runtime/swimsuit/highlights.cpp
+    runtime/swimsuit/swimsuits.cpp
     runtime/kernel/crypt.cpp
     runtime/kernel/file_exports.cpp
     runtime/kernel/memory.cpp
@@ -143,11 +179,14 @@ add_library(${GAME_PREFIX}Runtime OBJECT
     runtime/gpu/d3d12/shared_memory.cpp
     runtime/gpu/d3d12/texture_cache.cpp
     runtime/gpu/memory_watch.cpp
+    runtime/gpu/sharp2d.cpp
     runtime/gpu/state_audit.cpp
     runtime/gpu/xenos.cpp
     runtime/gpu/shader/hlsl.cpp
     runtime/gpu/shader/shader.cpp
     runtime/ui/notices.cpp
+    runtime/ui/panels.cpp
+    runtime/ui/picker.cpp
     runtime/ui/window.cpp
     runtime/util/image.cpp
     runtime/util/memory_search.cpp
@@ -158,6 +197,7 @@ add_library(${GAME_PREFIX}Runtime OBJECT
     runtime/audio/audio_system.cpp
     runtime/audio/xma.cpp
     runtime/kernel/audio_exports.cpp
+    runtime/xam/achievement_file.cpp
     runtime/xam/achievements.cpp
     runtime/xam/content.cpp
     runtime/xam/input.cpp
@@ -173,7 +213,7 @@ add_library(${GAME_PREFIX}Runtime OBJECT
     runtime/vfs/vfs.cpp)
 target_include_directories(${GAME_PREFIX}Runtime PUBLIC runtime "${CMAKE_SOURCE_DIR}/ppc" "${SIMDE_INCLUDE_DIR}" "${XXHASH_INCLUDE_DIR}")
 target_link_libraries(${GAME_PREFIX}Runtime PUBLIC xinput winmm xaudio2 ole32 d3d12 dxgi d3dcompiler dxguid dbghelp synchronization bcrypt ws2_32
-    windowscodecs lzmadec)
+    windowscodecs lzmadec tnmodel)
 target_compile_options(${GAME_PREFIX}Runtime PUBLIC /arch:AVX "/FI${CMAKE_SOURCE_DIR}/runtime/ppc_overrides.h")
 # The generated code's store map misses (preserve_all) must keep the YMM registers' upper halves: no vzeroupper on
 # return (runtime/store_miss.cpp).
@@ -181,7 +221,8 @@ set_source_files_properties(runtime/store_miss.cpp PROPERTIES COMPILE_OPTIONS "/
 target_compile_definitions(${GAME_PREFIX}Runtime PUBLIC NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS
     "GAME_PREFIX=\"${GAME_PREFIX}\"" "GAME_TITLE=\"${GAME_TITLE}\"" "GAME_VERSION=\"${GAME_VERSION}\"" "GAME_DISC=\"${GAME_DISC}\""
     "GAME_ANY_DISC=\"${GAME_ANY_DISC}\"" "GAME_EXECUTABLE=\"${GAME_EXECUTABLE}\"" "GAME_LAUNCHER=\"${GAME_LAUNCHER}.exe\""
-    "GAME_SYSTEM_UI_NOTIFICATIONS=${GAME_SYSTEM_UI_NOTIFICATIONS}")
+    "GAME_SYSTEM_UI_NOTIFICATIONS=${GAME_SYSTEM_UI_NOTIFICATIONS}" "GAME_SWIMSUITS=${GAME_SWIMSUITS}"
+    "GAME_KEYBOARD_INPUTS=\"${GAME_KEYBOARD_INPUTS}\"")
 # The build's configuration, which netplay's handshake reports with the build (runtime/netplay/identity.h).
 target_compile_definitions(${GAME_PREFIX}Runtime PRIVATE "GAME_BUILD_CONFIG=\"$<CONFIG>\"")
 
@@ -207,16 +248,23 @@ endif()
 add_library(${GAME_PREFIX}Game OBJECT
     runtime/main.cpp
     runtime/module/loader.cpp
+    runtime/game/breasts.cpp
     runtime/game/fibers.cpp
     runtime/game/fight.cpp
     runtime/game/frame_time.cpp
     runtime/game/frame_times.cpp
     runtime/game/heap.cpp
+    runtime/game/help_bar.cpp
+    runtime/game/intro.cpp
     runtime/game/journal.cpp
     runtime/game/main_loop.cpp
     runtime/game/menus.cpp
     runtime/game/netplay_state.cpp
+    runtime/game/online.cpp
+    runtime/game/quit_to_desktop.cpp
     runtime/game/random.cpp
+    runtime/game/sharp2d.cpp
+    runtime/game/swimsuits.cpp
     runtime/game/unlocks.cpp
     runtime/game/versus.cpp
     runtime/game/video_menu.cpp
@@ -339,28 +387,51 @@ target_link_options(${GAME_EXECUTABLE} PRIVATE /STACK:0x1000000)
 # What a player starts in a release (runtime/launcher/launcher.h; ANALYSIS.md, Phase 5, Packaging, The launcher): it
 # checks the release's files and the player's disc image, remembers the disc image, and starts the game, on this PC or
 # in a netplay session. A program of its own (the executable keeps its name, which the module imports from): the
-# runtime's disc reader and version patch applier (a release plays the game's other versions' discs with one) and nothing
-# else of the runtime, the C runtime linked in, only Windows' own DLLs imported, and a manifest for the common controls'
-# visual styles and per-monitor DPI awareness.
+# runtime's disc reader and version patch applier (a release plays the game's other versions' discs with one), its SPA
+# reader, the achievements file's reader and its image decoder (the Achievements window: launcher/achievements.cpp), the
+# swimsuits' disc check (GAME_SWIMSUITS: swimsuit/swimsuits.cpp, which tnmodel's converter is linked with) and
+# nothing else of the runtime, the C runtime linked in, only Windows' own DLLs imported, and a manifest for the common
+# controls' visual styles and per-monitor DPI awareness.
 enable_language(RC)
 set(LAUNCHER_MANIFEST "${CMAKE_SOURCE_DIR}/runtime/launcher/launcher.manifest")
+# The icon's resource, where the game has one (GAME_LAUNCHER_ICON).
+set(LAUNCHER_ICON_RESOURCE "")
+if (GAME_LAUNCHER_ICON)
+    set(LAUNCHER_ICON_RESOURCE "1 ICON \"${GAME_LAUNCHER_ICON}\"")
+endif()
 configure_file(runtime/launcher/launcher.rc.in "${CMAKE_CURRENT_BINARY_DIR}/launcher/launcher.rc" @ONLY)
 add_executable(${GAME_PREFIX}Launcher WIN32
+    runtime/launcher/achievements.cpp
+    runtime/launcher/dialog.cpp
     runtime/launcher/files.cpp
     runtime/launcher/main.cpp
+    runtime/launcher/options.cpp
+    runtime/launcher/pad.cpp
     runtime/launcher/play.cpp
+    runtime/launcher/theme.cpp
     runtime/launcher/window.cpp
     runtime/disc_image.cpp
+    runtime/keyboard.cpp
+    runtime/settings_file.cpp
+    runtime/swimsuit/swimsuits.cpp
+    runtime/util/image.cpp
     runtime/version_patch.cpp
     runtime/vfs/iso_device.cpp
+    runtime/xam/achievement_file.cpp
+    runtime/xam/spa.cpp
     "${CMAKE_CURRENT_BINARY_DIR}/launcher/launcher.rc")
 set_target_properties(${GAME_PREFIX}Launcher PROPERTIES OUTPUT_NAME "${GAME_LAUNCHER}")
-set_property(SOURCE "${CMAKE_CURRENT_BINARY_DIR}/launcher/launcher.rc" APPEND PROPERTY OBJECT_DEPENDS "${LAUNCHER_MANIFEST}")
+set_property(SOURCE "${CMAKE_CURRENT_BINARY_DIR}/launcher/launcher.rc" APPEND PROPERTY OBJECT_DEPENDS "${LAUNCHER_MANIFEST}"
+    ${GAME_LAUNCHER_ICON})
 target_include_directories(${GAME_PREFIX}Launcher PRIVATE runtime)
 target_compile_definitions(${GAME_PREFIX}Launcher PRIVATE $<$<COMPILE_LANGUAGE:CXX>:NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE
     _CRT_SECURE_NO_WARNINGS "GAME_PREFIX=\"${GAME_PREFIX}\"" "GAME_TITLE=\"${GAME_TITLE}\"" "GAME_VERSION=\"${GAME_VERSION}\""
-    "GAME_DISC=\"${GAME_DISC}\"" "GAME_ANY_DISC=\"${GAME_ANY_DISC}\"" "GAME_EXECUTABLE=\"${GAME_EXECUTABLE}\"" GAME_NETPLAY=${GAME_NETPLAY}>)
-target_link_libraries(${GAME_PREFIX}Launcher PRIVATE comctl32 ole32 shell32 shlwapi uuid bcrypt ws2_32 lzmadec)
+    "GAME_DISC=\"${GAME_DISC}\"" "GAME_ANY_DISC=\"${GAME_ANY_DISC}\"" "GAME_EXECUTABLE=\"${GAME_EXECUTABLE}\""
+    "GAME_ONLINE_ACHIEVEMENTS=\"${GAME_ONLINE_ACHIEVEMENTS}\"" GAME_NETPLAY=${GAME_NETPLAY} GAME_SKIP_INTRO=${GAME_SKIP_INTRO}
+    "GAME_KEYBOARD_INPUTS=\"${GAME_KEYBOARD_INPUTS}\"" GAME_SWIMSUITS=${GAME_SWIMSUITS}
+    GAME_LAUNCHER_ART=${GAME_LAUNCHER_ART}>)
+target_link_libraries(${GAME_PREFIX}Launcher PRIVATE advapi32 comctl32 dwmapi gdiplus ole32 shell32 shlwapi uuid uxtheme windowscodecs
+    bcrypt ws2_32 lzmadec tnmodel)
 # The manifest is the resource's (launcher.rc.in), not one the linker makes.
 target_link_options(${GAME_PREFIX}Launcher PRIVATE /MANIFEST:NO)
 

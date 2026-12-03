@@ -25,7 +25,7 @@ namespace
     [[noreturn]] __attribute__((noinline)) void UnimplementedImport(const char* name, const PPCContext& ctx)
     {
         fprintf(stderr, "Unimplemented import %s, called from 0x%08X\n", name, uint32_t(ctx.lr));
-        crash::Fatal(std::string("The game called ") + name + ", which this runtime doesn't implement, and can't go on.");
+        crash::Fatal(std::string("Unimplemented import: ") + name + ". See " GAME_EXECUTABLE ".log for details.");
     }
 }
 

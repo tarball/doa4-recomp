@@ -101,17 +101,17 @@ namespace
         if (code == 0xE06D7363 && record->parameterCount >= 3)
         {
             const std::string type = ThrownType(record->parameters[2]);
-            snprintf(message, sizeof(message), "The game threw a C++ exception (%s), which the runtime doesn't hand to the game's handlers, and can't go on.",
-                type.empty() ? "of an unknown type" : type.c_str());
+            snprintf(message, sizeof(message), "The game threw an unhandled C++ exception (%s). See " GAME_EXECUTABLE ".log for details.",
+                type.empty() ? "unknown type" : type.c_str());
         }
         else if (code == status::kNoMemory)
         {
-            snprintf(message, sizeof(message), "The game ran out of memory (its heap raised STATUS_NO_MEMORY), and can't go on.");
+            snprintf(message, sizeof(message), "The game ran out of memory (STATUS_NO_MEMORY). See " GAME_EXECUTABLE ".log for details.");
         }
         else
         {
-            snprintf(message, sizeof(message), "The game raised exception 0x%08X at 0x%08X, which the runtime doesn't hand to the game's handlers, and "
-                "can't go on.", code, record ? uint32_t(record->address) : 0);
+            snprintf(message, sizeof(message), "The game raised an unhandled exception (0x%08X at 0x%08X). See " GAME_EXECUTABLE ".log for details.",
+                code, record ? uint32_t(record->address) : 0);
         }
         crash::Fatal(message);
     }

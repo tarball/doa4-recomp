@@ -1,7 +1,9 @@
-// The launcher's resources: its manifest (1, RT_MANIFEST: the process's) and version information. CMakeLists.txt fills
-// in the game's values (configure_file).
+// The launcher's resources: its application icon (1, RT_GROUP_ICON, where the game has one: GAME_LAUNCHER_ICON),
+// manifest (1, RT_MANIFEST: the process's) and version information. CMakeLists.txt fills in the game's values
+// (configure_file).
 #include <winresrc.h>
 
+@LAUNCHER_ICON_RESOURCE@
 1 24 "@LAUNCHER_MANIFEST@"
 
 VS_VERSION_INFO VERSIONINFO

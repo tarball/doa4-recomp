@@ -36,7 +36,9 @@ namespace
 
     // XShowSigninUI(users, flags): the player backs out. The profile stays as it is: one local profile, never on Xbox Live,
     // and nobody else signs in. (DOA4 asks player 2 to sign in with a message box first, which a player who isn't signed
-    // in declines, so it doesn't get here.)
+    // in declines, so that doesn't get here. Its DOA Online, Xbox Live's alone, does: it then waits for the guide to open
+    // and close, which DOA4 hears of only through XN_SYS_UI, and runtime/game/online.cpp has it go on as though the guide
+    // had, which goes back to mode select.)
     uint32_t XamShowSigninUI(uint32_t usersNeeded, uint32_t flags)
     {
         LOG_INFO("XamShowSigninUI(%u users, flags 0x%X): backed out, the profile stays as it is", usersNeeded, flags);
@@ -115,8 +117,8 @@ namespace
     [[noreturn]] void XamShowDirtyDiscErrorUI(uint32_t userIndex)
     {
         LOG_ERROR("XamShowDirtyDiscErrorUI(user %u)", userIndex);
-        crash::Fatal("The game couldn't read its disc, and can't go on (a console shows its unreadable disc message here).\n\n"
-                     "The disc image may be damaged, or the runtime failed to read it: the log has the file it was reading.");
+        crash::Fatal("The game couldn't read its disc image and must close.\n\n"
+                     "The disc image may be damaged, or the runtime failed to read a file. Check " GAME_EXECUTABLE ".log for the filename.");
     }
 }
 

@@ -2,7 +2,8 @@
 
 // The title's SPA data: an XDBF file among the executable's resources (the XEX header's resource info names it by the
 // title ID), which the image holds once loaded. XAM reads the title's achievements, strings and images from it; the
-// runtime takes the window's icon (the title's image) and the achievements' names and pictures for its notices from it.
+// runtime takes the window's icon (the title's image) and the achievements' names and pictures for its notices from it,
+// and the launcher the achievements for its Achievements window (spa::Data, from the disc image it checks).
 //
 // XDBF (big-endian): a header (magic "XDBF", version, the entry table's length and its entries used, the free table's
 // length and its entries used), the entry table (18 bytes an entry: section, a 64-bit ID, offset and size, the offset
@@ -20,23 +21,6 @@
 
 namespace spa
 {
-    // Takes the SPA data from the game's image (unpacked, as loaded at its base address), where the executable's header
-    // (default.xex's first bytes) says its resources are. At startup, before the game runs: the rest only reads it.
-    // Returns false (and logs why) if the executable has none.
-    bool Load(const std::vector<uint8_t>& xex, const std::vector<uint8_t>& image);
-    bool Loaded();
-
-    // An image (a PNG) by its ID, or an empty vector.
-    std::vector<uint8_t> Image(uint64_t id);
-    // The title's image, the dashboard's tile (64x64).
-    std::vector<uint8_t> TitleImage();
-    // A string by its ID in a language's table (XLanguage), else in the default language's (XSTC), else empty. UTF-8.
-    std::string String(uint16_t id, uint32_t language);
-    // The title's name.
-    std::string TitleName(uint32_t language);
-    // The default language (XSTC), 1 (English) if it doesn't say.
-    uint32_t DefaultLanguage();
-
     struct Achievement
     {
         uint16_t id = 0;
@@ -44,8 +28,68 @@ namespace spa
         uint32_t imageId = 0;
         uint16_t gamerscore = 0;
         uint32_t flags = 0;
+
+        // Whether it's shown before it's earned (flag 8): a secret one isn't.
+        bool Shown() const { return (flags & 8) != 0; }
     };
+
+    // A title's SPA data.
+    class Data
+    {
+    public:
+        // Takes the SPA data from the game's image (unpacked, as loaded at its base address), where the executable's
+        // header (default.xex's first bytes) says its resources are. False if the executable has none, `problem` saying
+        // why.
+        bool Load(const std::vector<uint8_t>& xex, const std::vector<uint8_t>& image, std::string* problem = nullptr);
+        bool Loaded() const { return m_loaded; }
+        size_t EntryCount() const { return m_entries.size(); }
+
+        // An image (a PNG) by its ID, or an empty vector.
+        std::vector<uint8_t> Image(uint64_t id) const;
+        // The title's image, the dashboard's tile (64x64).
+        std::vector<uint8_t> TitleImage() const;
+        // A string by its ID in a language's table (XLanguage), else in the default language's (XSTC), else empty.
+        // UTF-8.
+        std::string String(uint16_t id, uint32_t language) const;
+        // The title's name.
+        std::string TitleName(uint32_t language) const;
+        // The default language (XSTC), 1 (English) if it doesn't say.
+        uint32_t DefaultLanguage() const { return m_defaultLanguage; }
+        const std::vector<Achievement>& Achievements() const { return m_achievements; }
+        // nullptr if the title has no such achievement.
+        const Achievement* FindAchievement(uint32_t id) const;
+
+    private:
+        struct Entry
+        {
+            uint16_t section;
+            uint64_t id;
+            uint32_t offset, size; // within the data that follows the tables
+        };
+
+        // An entry's bytes, or nullptr (with `size` 0).
+        const uint8_t* Find(uint16_t section, uint64_t id, size_t& size) const;
+        // Parses an XDBF file: false if it isn't one, or its tables don't fit in it.
+        bool Parse(std::vector<uint8_t> bytes);
+
+        bool m_loaded = false;
+        std::vector<uint8_t> m_bytes;
+        size_t m_dataStart = 0;
+        std::vector<Entry> m_entries;
+        std::vector<Achievement> m_achievements;
+        uint32_t m_defaultLanguage = 1;
+    };
+
+    // The game's, which the runtime takes from its executable at startup (main.cpp), before the game runs: the rest only
+    // reads it. Returns false (and logs why) if the executable has none.
+    bool Load(const std::vector<uint8_t>& xex, const std::vector<uint8_t>& image);
+    // The game's, as Data's functions are.
+    bool Loaded();
+    std::vector<uint8_t> Image(uint64_t id);
+    std::vector<uint8_t> TitleImage();
+    std::string String(uint16_t id, uint32_t language);
+    std::string TitleName(uint32_t language);
+    uint32_t DefaultLanguage();
     const std::vector<Achievement>& Achievements();
-    // nullptr if the title has no such achievement.
     const Achievement* FindAchievement(uint32_t id);
 }

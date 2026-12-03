@@ -1,6 +1,7 @@
 #pragma once
 
 #include "guest_abi.h"
+#include "xam/title.h"
 
 #include <cstdint>
 #include <functional>
@@ -25,8 +26,7 @@ namespace xam
     inline constexpr uint32_t kXnSysUi = 0x00000009;            // a system UI opened (1) or closed (0)
     inline constexpr uint32_t kXnSysSigninChanged = 0x0000000A; // the users signed in (a mask) changed
 
-    inline constexpr uint32_t kTitleId = 0x544307D1; // Dead or Alive 4
-    inline constexpr uint64_t kLocalXuid = 0xB13EBABEBABEBABEull; // offline profile XUID (as Xenia uses)
+    // kTitleId and kLocalXuid: xam/title.h.
     inline constexpr const char* kLocalGamertag = "Player";
     inline constexpr uint32_t kMaxUsers = 4;
 

@@ -2,9 +2,13 @@
 #include "launcher/launcher.h"
 
 #include "disc_image.h"
+#include "settings_file.h"
+#include "swimsuit/swimsuits.h"
 
 #include <algorithm>
+#include <cstdlib>
 #include <cwchar>
+#include <iterator>
 
 #include <windows.h>
 
@@ -54,8 +58,7 @@ namespace launcher
             return lines;
         }
 
-        // A settings file's "name = value" lines, as the game's settings.cpp reads them: [sections] and ; comments are
-        // skipped, the last of a name counts.
+        // launcher.ini's "name = value" lines: [sections] and ; comments are skipped, the last of a name counts.
         std::string Setting(const std::vector<std::string>& lines, const char* wanted)
         {
             std::string value;
@@ -73,7 +76,40 @@ namespace launcher
         std::wstring CannotWrite(const std::wstring& path, DWORD error)
         {
             return L"Can't write " + path + L": " + SystemMessage(error) +
-                L"\n\nMove the game to a folder you can change, such as one in Documents.";
+                L"\n\nMove the game to a writable folder, such as Documents.";
+        }
+
+        // A disc image the game can't open for its path's length, `length` characters as the game opens it: the launcher
+        // is long-path aware and the game isn't, so a path of MAX_PATH characters or more, which Windows lets the launcher
+        // open where LongPathsEnabled is set, the game can't open (review r8, L21). Empty if it fits.
+        std::wstring TooLong(const std::wstring& path, size_t length)
+        {
+            if (length < MAX_PATH)
+                return {};
+            return L"The game can't open " + path + L" because the path is too long (" + std::to_wstring(length) +
+                L" characters; maximum is " + std::to_wstring(MAX_PATH - 1) +
+                L"). Move it to a shorter path (such as C:\\Games) or rename it.";
+        }
+
+        // settings.ini's text, as the game reads it (settings_file.h): no lines where there's no file.
+        settings::file::Text ReadSettings(const Folder& folder)
+        {
+            std::vector<uint8_t> bytes;
+            if (!ReadFileBytes(Join(folder.data, L"settings.ini"), bytes))
+                return {};
+            return settings::file::Split(std::string(bytes.begin(), bytes.end()));
+        }
+
+        // Writes settings.ini's text. Empty, or what's wrong.
+        std::wstring WriteSettings(const Folder& folder, const settings::file::Text& text)
+        {
+            if (!MakeDirectories(folder.data))
+                return CannotWrite(folder.data, GetLastError());
+            const std::wstring path = Join(folder.data, L"settings.ini");
+            const std::string bytes = settings::file::Join(text);
+            if (const DWORD error = WriteFileAtomically(path, bytes.data(), bytes.size()))
+                return CannotWrite(path, error);
+            return {};
         }
     }
 
@@ -353,7 +389,12 @@ namespace launcher
         const std::wstring name = FileNameOf(path);
         const DWORD attributes = GetFileAttributesW(path.c_str());
         if (attributes == INVALID_FILE_ATTRIBUTES)
-            return L"The disc image " + path + L" isn't there.";
+        {
+            // Without LongPathsEnabled, Windows finds nothing by a path that long.
+            if (const std::wstring tooLong = TooLong(path, path.size()); !tooLong.empty())
+                return tooLong;
+            return L"The disc image " + path + L" was not found.";
+        }
         if (attributes & FILE_ATTRIBUTE_DIRECTORY)
             return path + L" is a folder, not a disc image.";
         // Opened as the game opens it: for reading, others may read it too.
@@ -364,8 +405,10 @@ namespace launcher
         // The game's paths are narrow strings, in this PC's code page for programs that aren't Unicode.
         const std::string narrow = NarrowPath(path);
         if (narrow.empty())
-            return L"The game can't open " + path + L": its path has characters it can't use. Move the disc image to a folder "
+            return L"The game can't open " + path + L" because its path contains unsupported characters. Move the disc image to a folder "
                 L"such as C:\\Games, or rename it.";
+        if (const std::wstring tooLong = TooLong(path, FromNarrow(narrow).size()); !tooLong.empty())
+            return tooLong;
         // Its version patch is the release's; its check is remembered in the data folder, if the game can use its path.
         disc::Options options;
         options.patchDirectory = folder.root;
@@ -390,13 +433,108 @@ namespace launcher
         }
         disc.path = path;
         disc.narrow = narrow;
+        // The achievements' names and pictures, for the Achievements window (none if they can't be read: the game plays
+        // without them).
+        disc.spa.Load(game.xex, game.image);
         disc.xex = std::move(game.xex);
+        disc.files = std::move(game.files);
         return {};
+    }
+
+    namespace
+    {
+        // A DOAX2 disc image's path as the game opens it (settings.ini's doax2_disc_image), in the narrow code page, into
+        // `narrow`. Empty, or what's wrong with it, said as swimsuits::Problem says what CheckDisc finds ("DOAX2 Costumes
+        // can't be enabled: the Dead or Alive Xtreme 2 disc image is missing.", none chosen too), without the path (the
+        // user's words, 2026-11-29). DOA4's own disc image's texts (TooLong's, ...) are as they were.
+        std::wstring SwimsuitDiscPath(const std::wstring& chosen, std::string& narrow)
+        {
+            const std::wstring missing = FromNarrow(swimsuits::Problem(swimsuits::DiscCheck::kMissing, {}));
+            if (chosen.empty())
+                return missing;
+            const std::wstring path = FullPath(chosen), image = L"DOAX2 Costumes can't be enabled: the Dead or Alive Xtreme 2 disc image";
+            const std::wstring tooLong = L"DOAX2 Costumes can't be enabled: the path to the Dead or Alive Xtreme 2 disc image exceeds " +
+                std::to_wstring(MAX_PATH - 1) + L" characters.";
+            const DWORD attributes = GetFileAttributesW(path.c_str());
+            if (attributes == INVALID_FILE_ATTRIBUTES)
+                return path.size() >= MAX_PATH ? tooLong : missing;
+            if (attributes & FILE_ATTRIBUTE_DIRECTORY)
+                return image + L" is a folder, not a file.";
+            narrow = NarrowPath(path);
+            if (narrow.empty())
+                return L"DOAX2 Costumes can't be enabled: the path to the Dead or Alive Xtreme 2 disc image contains unsupported characters.";
+            if (FromNarrow(narrow).size() >= MAX_PATH)
+                return tooLong;
+            return {};
+        }
+
+        // DOA4's costume archives of `disc` as the game is served them, `progress` told as "<title>'s costume files": the
+        // launcher's window has checked the disc image by its executable, and these are the files the swimsuits read. What's
+        // wrong as the game says it too ("DOAX2 Costumes can't be enabled: the Dead or Alive 4 disc image is corrupted."),
+        // without the game's line on where to turn the costumes off, the player being where they're turned off.
+        Checked CostumesOf(const Folder& folder, const Disc& disc, const CheckProgress& progress, std::wstring& problem)
+        {
+            const std::wstring what = L"" GAME_TITLE "'s costume files";
+            std::string text;
+            switch (swimsuits::CheckCostumes(disc.narrow, NarrowPath(folder.data), disc.files, text,
+                progress ? swimsuits::Progress([&](uint64_t done, uint64_t total) { return progress(what, done, total); }) : swimsuits::Progress()))
+            {
+            case swimsuits::CostumeCheck::kOk:
+                return Checked::kPassed;
+            case swimsuits::CostumeCheck::kStopped:
+                return Checked::kStopped;
+            // The Options window shows it, and the launcher's window keeps it for Play (window.cpp's SwimsuitFailure).
+            case swimsuits::CostumeCheck::kDamaged:
+            case swimsuits::CostumeCheck::kUnreadable:
+                problem = FromNarrow(text);
+                return Checked::kDoa4Failed;
+            }
+            return Checked::kDoa4Failed;
+        }
+    }
+
+    std::wstring CheckSwimsuitDisc(const Folder& folder, const std::wstring& chosen)
+    {
+        std::string narrow;
+        if (const std::wstring problem = SwimsuitDiscPath(chosen, narrow); !problem.empty())
+            return problem;
+        return FromNarrow(swimsuits::Problem(swimsuits::CheckDisc(narrow, NarrowPath(folder.data)), narrow));
+    }
+
+    Checked CheckSwimsuitDiscs(const Folder& folder, const std::wstring& doax2, const Disc& doa4, const CheckProgress& progress, std::wstring& problem)
+    {
+        problem.clear();
+        std::string narrow;
+        if (problem = SwimsuitDiscPath(doax2, narrow); !problem.empty())
+            return Checked::kDoax2Failed;
+        // DOAX2's kept only once DOA4's costume archives are checked too (or found wrong): a check stopped in either keeps
+        // nothing.
+        const std::string data = NarrowPath(folder.data);
+        const std::wstring what = L"the DOAX2 disc image";
+        const swimsuits::DiscCheck check = swimsuits::CheckDisc(narrow, data, nullptr,
+            progress ? swimsuits::Progress([&](uint64_t done, uint64_t total) { return progress(what, done, total); }) : swimsuits::Progress(), false);
+        if (check == swimsuits::DiscCheck::kStopped)
+            return Checked::kStopped;
+        if (check != swimsuits::DiscCheck::kOk)
+        {
+            problem = FromNarrow(swimsuits::Problem(check, narrow));
+            return Checked::kDoax2Failed;
+        }
+        const Checked costumes = doa4.path.empty() ? Checked::kPassed : CostumesOf(folder, doa4, progress, problem);
+        if (costumes != Checked::kStopped)
+            swimsuits::RememberDisc(narrow, data);
+        return costumes;
+    }
+
+    Checked CheckCostumes(const Folder& folder, const Disc& disc, const CheckProgress& progress, std::wstring& problem)
+    {
+        problem.clear();
+        return disc.path.empty() ? Checked::kPassed : CostumesOf(folder, disc, progress, problem);
     }
 
     std::wstring RememberedDisc(const Folder& folder)
     {
-        return FromNarrow(Setting(ReadLines(Join(folder.data, L"settings.ini")), "disc_image"));
+        return FromNarrow(settings::file::Read(ReadSettings(folder).lines).discImage);
     }
 
     std::vector<std::wstring> DiscsNearby(const Folder& folder)
@@ -424,28 +562,49 @@ namespace launcher
 
     std::wstring RememberDisc(const Folder& folder, const Disc& disc)
     {
-        if (!MakeDirectories(folder.data))
-            return CannotWrite(folder.data, GetLastError());
-        // As setup.ps1 writes it, and settings.cpp (which keeps disc_image when it saves the video settings): the header
-        // and [game] first, then everything else that was there. In the narrow code page, as the game reads it.
-        const std::wstring path = Join(folder.data, L"settings.ini");
-        const std::string header = "; " GAME_TITLE " recomp settings", comment = "; The disc image the game runs from.";
-        std::string text = header + "\r\n[game]\r\n" + comment + "\r\ndisc_image = " + disc.narrow + "\r\n";
-        std::vector<std::string> kept;
-        for (const std::string& line : ReadLines(path))
-        {
-            const size_t equals = line.find('=');
-            const bool discImage = equals != std::string::npos && line[0] != ';' && Trim(line.substr(0, equals)) == "disc_image";
-            if (!discImage && line != "[game]" && line != comment && line.rfind(header, 0) != 0)
-                kept.push_back(line);
-        }
-        while (!kept.empty() && Trim(kept.back()).empty())
-            kept.pop_back();
-        for (const std::string& line : kept)
-            text += line + "\r\n";
-        if (const DWORD error = WriteFileAtomically(path, text.data(), text.size()))
-            return CannotWrite(path, error);
-        return {};
+        // In [game], as setup.ps1 writes it and the game reads it, in the narrow code page; everything else kept, and the
+        // file as it is if it has it already.
+        const settings::file::Lock lock(Join(folder.data, L"settings.ini"));
+        settings::file::Text text = ReadSettings(folder);
+        const std::vector<std::string> read = text.lines;
+        settings::file::Set(text.lines, "disc_image", disc.narrow);
+        return text.lines == read ? std::wstring() : WriteSettings(folder, text);
+    }
+
+    GameOptions LoadGameOptions(const Folder& folder)
+    {
+        // As the game reads them: its defaults where the file has none, each in the range the game takes.
+        const settings::file::Values values = settings::file::Read(ReadSettings(folder).lines);
+        GameOptions options;
+        options.skipIntro = values.skipIntro;
+        options.graphics = values.graphics;
+        options.swimsuits = GAME_SWIMSUITS && values.swimsuits;
+        options.swimsuitDisc = FromNarrow(values.swimsuitDisc);
+        options.keys = keyboard::Read(values.keyboard);
+        return options;
+    }
+
+    std::wstring SaveGameOptions(const Folder& folder, const GameOptions& before, const GameOptions& after)
+    {
+        // Only those the player changed, each in its line where the file has one, else added to its section with the
+        // comment the game writes above it, everything else as the file has it now (settings_file.h): the game, running
+        // meanwhile, may have saved others.
+        const auto narrow = [](const GameOptions& options) {
+            settings::file::Options o;
+            o.graphics = options.graphics;
+            o.skipIntro = options.skipIntro;
+            o.swimsuits = GAME_SWIMSUITS && options.swimsuits;
+            // In the narrow code page, as the game reads it (CheckSwimsuitDisc has checked that it converts).
+            if (GAME_SWIMSUITS && !options.swimsuitDisc.empty())
+                o.swimsuitDisc = NarrowPath(options.swimsuitDisc);
+            o.keyboard = keyboard::Lines(options.keys);
+            return o;
+        };
+        const settings::file::Lock lock(Join(folder.data, L"settings.ini"));
+        settings::file::Text text = ReadSettings(folder);
+        const std::vector<std::string> read = text.lines;
+        settings::file::SetChanged(text.lines, narrow(before), narrow(after));
+        return text.lines == read ? std::wstring() : WriteSettings(folder, text);
     }
 
     Choices LoadChoices(const Folder& folder)
@@ -464,13 +623,14 @@ namespace launcher
         choices.joinPort = port("join_port", choices.joinPort);
         if (const std::string fights = Setting(lines, "fights"); !fights.empty())
             choices.rollback = fights == "rollback";
+        choices.showHidden = Setting(lines, "show_hidden") == "1";
         return choices;
     }
 
-    void SaveChoices(const Folder& folder, const Choices& choices)
+    std::wstring SaveChoices(const Folder& folder, const Choices& choices)
     {
         if (!MakeDirectories(folder.data))
-            return;
+            return CannotWrite(folder.data, GetLastError());
         std::string text = "; " GAME_PREFIX " Launcher's choices of how to play (the game's own settings are in settings.ini)\r\n"
             "[play]\r\n"
             "; 0: on this PC, 1: netplay with another PC\r\n";
@@ -480,6 +640,10 @@ namespace launcher
         text += "address = " + Utf8(choices.address) + "\r\n";
         text += "join_port = " + std::to_string(choices.joinPort) + "\r\n";
         text += "; lockstep or rollback: both players choose the same\r\nfights = " + std::string(choices.rollback ? "rollback" : "lockstep") + "\r\n";
-        WriteFileAtomically(Join(folder.data, L"launcher.ini"), text.data(), text.size());
+        text += "[achievements]\r\n; 1: secret achievements shown before they're earned\r\nshow_hidden = " + std::string(choices.showHidden ? "1" : "0") + "\r\n";
+        const std::wstring path = Join(folder.data, L"launcher.ini");
+        if (const DWORD error = WriteFileAtomically(path, text.data(), text.size()))
+            return CannotWrite(path, error);
+        return {};
     }
 }

@@ -35,6 +35,9 @@ namespace gpu
         // The game frame that presents it (netplay::Frame), and in a fight its fight frame (netplay::FightFrame; else -1).
         uint32_t gameFrame = 0;
         int64_t fightFrame = -1;
+        // In a menu screen: its number (netplay::MenuFrame; else -1) and the frame there.
+        int64_t menuScreen = -1;
+        uint32_t menuFrame = 0;
         // The display's gamma ramp, which the scanout applies to the front buffer's 8-bit components: 256 entries of
         // 10-bit blue, green and red (bits 0-9, 10-19, 20-29), valid during the call. Identity until the game sets it.
         const uint32_t* gammaRamp = nullptr;
@@ -60,6 +63,21 @@ namespace gpu
     // The renderer the command processor drives; set before the game initializes the GPU. Without
     // one (headless runs) draws and swaps are only counted.
     void SetRenderer(std::unique_ptr<Renderer> renderer);
+
+#if GAME_SWIMSUITS
+    // A shader the game loads replaced by another (DOAX2's swimsuits: material 59's highlight maps,
+    // swimsuit/highlights.h): called with each shader's microcode (guest byte order) as the game loads it, it may point
+    // `ucode` and `dwords` at another's, which the renderer then loads in its place. None until one is set, before the
+    // game runs; nothing replaced without one.
+    using ShaderSubstitute = void (*)(ShaderStage stage, const uint32_t*& ucode, uint32_t& dwords);
+    void SetShaderSubstitute(ShaderSubstitute substitute);
+    // DOAX2's swimsuits worn this run: what the renderer meets that its caches didn't have (the shaders it compiles on
+    // demand, the pipelines draws create) goes into lists of their own, cache/shaders/seen_swimsuits and
+    // cache/pipelines_swimsuits.txt, which it prepares at the start with the shared ones (read, never changed). Runs that
+    // don't call it neither read nor write those, so they prepare and keep what they would have had the swimsuits never
+    // been worn. Called before the renderer is created (gpu::d3d12::CreateRenderer).
+    void KeepCachesApart();
+#endif
 
     // Diagnostics: the next presented frame is written to dumps/ as DUMP_FRAMES would (from any thread).
     void RequestFrameDump();

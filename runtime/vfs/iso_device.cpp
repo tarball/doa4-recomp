@@ -1,5 +1,5 @@
 // XDVDFS disc image device. The directory tree is parsed once at mount; reads go straight to the image, but for composed
-// files (a version patch's), whose extents read the image, memory or zeros.
+// files (a version patch's, the swimsuits' archives), whose extents read the image, memory, host files, sources or zeros.
 #include "vfs/iso_device.h"
 
 #include "kernel/status.h"
@@ -45,6 +45,7 @@ namespace vfs
             uint64_t creationTime = 0;
             std::map<std::string, Node> nodes; // lower-case relative path -> node ("" is the root)
             ComposedFiles composed;            // the files served composed, by the same paths
+            std::map<std::string, std::vector<HANDLE>> hosts; // each composed file's host files (ComposedFile::hosts), open
 
             // A node's entry as served: a composed file's size instead of the disc's.
             EntryInfo Served(const std::string& key, const Node& node) const
@@ -62,17 +63,25 @@ namespace vfs
             {
                 if (file != INVALID_HANDLE_VALUE)
                     CloseHandle(file);
+                for (const auto& [path, handles] : hosts)
+                    for (const HANDLE handle : handles)
+                        CloseHandle(handle);
             }
 
-            bool ReadAt(uint64_t offset, void* buffer, uint32_t length, uint32_t& transferred) const
+            static bool ReadHandle(HANDLE handle, uint64_t offset, void* buffer, uint32_t length, uint32_t& transferred)
             {
                 OVERLAPPED overlapped{};
                 overlapped.Offset = DWORD(offset);
                 overlapped.OffsetHigh = DWORD(offset >> 32);
                 DWORD read = 0;
-                const BOOL ok = ReadFile(file, buffer, length, &read, &overlapped);
+                const BOOL ok = ReadFile(handle, buffer, length, &read, &overlapped);
                 transferred = read;
                 return ok || GetLastError() == ERROR_HANDLE_EOF;
+            }
+
+            bool ReadAt(uint64_t offset, void* buffer, uint32_t length, uint32_t& transferred) const
+            {
+                return ReadHandle(file, offset, buffer, length, transferred);
             }
 
             bool ReadExact(uint64_t offset, void* buffer, uint32_t length) const
@@ -178,12 +187,14 @@ namespace vfs
             const Node& m_node;
         };
 
-        // A composed file: its extents read the disc's file of the same path (`node`), memory or zeros.
+        // A composed file: its extents read the disc's file of the same path (`node`), memory, its host files (open in
+        // `hosts`), its sources or zeros.
         class ComposedIsoFile : public File
         {
         public:
-            ComposedIsoFile(std::shared_ptr<const IsoImage> image, const Node& node, std::shared_ptr<const ComposedFile> composed, const EntryInfo& info)
-                : m_image(std::move(image)), m_node(node), m_composed(std::move(composed)), m_info(info)
+            ComposedIsoFile(std::shared_ptr<const IsoImage> image, const Node& node, std::shared_ptr<const ComposedFile> composed, const EntryInfo& info,
+                const std::vector<HANDLE>* hosts)
+                : m_image(std::move(image)), m_node(node), m_composed(std::move(composed)), m_info(info), m_hosts(hosts)
             {
             }
 
@@ -219,6 +230,15 @@ namespace vfs
                     case ComposedFile::Extent::From::kZero:
                         memset(out + transferred, 0, part);
                         break;
+                    case ComposedFile::Extent::From::kHost:
+                        if (uint32_t read = 0; !m_hosts || extent->host >= m_hosts->size() ||
+                            !IsoImage::ReadHandle((*m_hosts)[extent->host], extent->at + within, out + transferred, part, read) || read != part)
+                            return status::kUnsuccessful;
+                        break;
+                    case ComposedFile::Extent::From::kSource:
+                        if (extent->host >= file.sources.size() || !file.sources[extent->host]->Read(extent->at + within, out + transferred, part))
+                            return status::kUnsuccessful;
+                        break;
                     }
                     transferred += part;
                     ++extent;
@@ -240,6 +260,7 @@ namespace vfs
             const Node& m_node;
             std::shared_ptr<const ComposedFile> m_composed;
             EntryInfo m_info;
+            const std::vector<HANDLE>* m_hosts; // the image's, which this file's m_image keeps
         };
 
         // DEBUG_DISC_FILE=<path on the disc>=<host file>[;...] (development): a file of the disc image is served from a
@@ -373,7 +394,11 @@ namespace vfs
                     return status::kSuccess;
                 }
                 if (const auto composed = m_image->composed.find(it->first); composed != m_image->composed.end() && !node.info.isDirectory)
-                    file = std::make_unique<ComposedIsoFile>(m_image, node, composed->second, m_image->Served(it->first, node));
+                {
+                    const auto hosts = m_image->hosts.find(it->first);
+                    file = std::make_unique<ComposedIsoFile>(m_image, node, composed->second, m_image->Served(it->first, node),
+                        hosts == m_image->hosts.end() ? nullptr : &hosts->second);
+                }
                 else
                     file = std::make_unique<IsoFile>(m_image, node);
                 result = OpenResult::Opened;
@@ -455,7 +480,8 @@ namespace vfs
             return nullptr;
         }
         // A composed file's extents follow each other to its end, and those from the disc lie in the disc's file it stands
-        // for.
+        // for, those from host files in theirs, which are opened now (shared for reading and deleting, so that a cache
+        // being cleared doesn't fail).
         for (const auto& [path, file] : composed)
         {
             const auto node = image->nodes.find(path);
@@ -464,12 +490,32 @@ namespace vfs
                 LOG_ERROR("%s has no file %s to compose", isoPath.c_str(), path.c_str());
                 return nullptr;
             }
+            std::vector<uint64_t> hostSizes;
+            std::vector<HANDLE>& handles = image->hosts[path];
+            for (const std::string& host : file->hosts)
+            {
+                const HANDLE handle = CreateFileA(host.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+                    FILE_FLAG_RANDOM_ACCESS, nullptr);
+                LARGE_INTEGER hostSize{};
+                if (handle == INVALID_HANDLE_VALUE || !GetFileSizeEx(handle, &hostSize))
+                {
+                    if (handle != INVALID_HANDLE_VALUE)
+                        CloseHandle(handle);
+                    LOG_ERROR("%s: can't open %s, which the composed %s reads", isoPath.c_str(), host.c_str(), path.c_str());
+                    return nullptr;
+                }
+                handles.push_back(handle);
+                hostSizes.push_back(uint64_t(hostSize.QuadPart));
+            }
             uint64_t end = 0;
             for (const ComposedFile::Extent& extent : file->extents)
             {
-                const uint64_t limit = extent.from == ComposedFile::Extent::From::kDisc ? node->second.info.size
-                    : extent.from == ComposedFile::Extent::From::kMemory                ? file->memory.size()
-                                                                                        : UINT64_MAX;
+                using From = ComposedFile::Extent::From;
+                const uint64_t limit = extent.from == From::kDisc  ? node->second.info.size
+                    : extent.from == From::kMemory                 ? file->memory.size()
+                    : extent.from == From::kHost                   ? (extent.host < hostSizes.size() ? hostSizes[extent.host] : 0)
+                    : extent.from == From::kSource ? (extent.host < file->sources.size() && file->sources[extent.host] ? file->sources[extent.host]->Size() : 0)
+                                                                   : UINT64_MAX;
                 if (extent.offset != end || extent.length > file->size - end || extent.at > limit || extent.length > limit - extent.at)
                 {
                     LOG_ERROR("%s: the composed %s's extents aren't in order, or lie outside its sources", isoPath.c_str(), path.c_str());

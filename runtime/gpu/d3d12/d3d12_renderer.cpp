@@ -15,6 +15,7 @@
 #include "gpu/memory_watch.h"
 #include "gpu/state_audit.h"
 #include "gpu/registers.h"
+#include "gpu/sharp2d.h"
 #include "gpu/shader/hlsl.h"
 #include "gpu/shader/shader.h"
 #include "gpu/xenos.h"
@@ -52,6 +53,10 @@ namespace gpu::d3d12
     {
         // RequestFrameDump: dump the next presented frame.
         std::atomic<bool> g_frameDumpRequested{ false };
+#if GAME_SWIMSUITS
+        // KeepCachesApart: DOAX2's swimsuits are worn this run (set before the renderer is created).
+        bool g_cachesApart = false;
+#endif
 
         uint32_t SwapIndex(uint32_t value, uint32_t endian, bool index32)
         {
@@ -80,18 +85,45 @@ namespace gpu::d3d12
         }
 
         // The name suffix of a pixel shader variant: "_coverage" for alpha to coverage, then "_c" and the centroid
-        // interpolators' mask in 4 hex digits.
-        std::string VariantSuffix(bool alphaCoverage, uint32_t centroidInterpolators)
+        // interpolators' mask in 4 hex digits, then for sharper 2D "_df" and the distance field fetches' mask in 8, and "_p"
+        // and the bypassed palette's index and palette fetch constants in 2 decimal digits each.
+        std::string VariantSuffix(const shader::TranslationOptions& options)
         {
+            std::string text = options.alphaCoverage ? "_coverage" : "";
             char suffix[24];
-            snprintf(suffix, sizeof(suffix), "%s%s", alphaCoverage ? "_coverage" : "", centroidInterpolators ? "_c" : "");
-            std::string text = suffix;
-            if (centroidInterpolators)
+            if (options.centroidInterpolators)
             {
-                snprintf(suffix, sizeof(suffix), "%04X", centroidInterpolators & 0xFFFF);
+                snprintf(suffix, sizeof(suffix), "_c%04X", options.centroidInterpolators & 0xFFFF);
+                text += suffix;
+            }
+            if (options.distanceFieldFetches)
+            {
+                snprintf(suffix, sizeof(suffix), "_df%08X", options.distanceFieldFetches);
+                text += suffix;
+            }
+            if (options.paletteIndexFetch < 32 && options.paletteFetch < 32)
+            {
+                snprintf(suffix, sizeof(suffix), "_p%02u%02u", options.paletteIndexFetch, options.paletteFetch);
                 text += suffix;
             }
             return text;
+        }
+
+        // The memory sharper 2D's textures may take at a resolution scale (TextureCache::derivedBudget): 64 MB for the
+        // distance fields (DOA4's take about 50 MB), and 32 MB times the scale's square for upscaled art, beyond which the
+        // least recently used are dropped (made again when they're next drawn).
+        uint64_t DerivedBudget(uint32_t scale)
+        {
+            return (64ull + 32ull * scale * scale) << 20;
+        }
+
+        // A pixel shader variant's key in Shader::variants (0: the shader itself).
+        uint64_t VariantKey(const shader::TranslationOptions& options)
+        {
+            const bool palette = options.paletteIndexFetch < 32 && options.paletteFetch < 32;
+            return (options.alphaCoverage ? 1u : 0u) | (uint64_t(options.centroidInterpolators & 0xFFFF) << 1) |
+                (palette ? (1ull << 17) | (uint64_t(options.paletteIndexFetch) << 18) | (uint64_t(options.paletteFetch) << 23) : 0) |
+                (uint64_t(options.distanceFieldFetches) << 32);
         }
 
         uint32_t BlendControlRegister(uint32_t index)
@@ -146,9 +178,9 @@ namespace gpu::d3d12
             {
                 shader::ParsedShader parsed;
                 std::shared_ptr<ShaderCompiler::Job> job; // null if translation failed; shared by shaders that translate the same
-                // Pixel shaders: variants by translation options (alpha to coverage, centroid interpolators; see
-                // shader::TranslationOptions), compiled on first use. Keyed by VariantKey.
-                std::unordered_map<uint32_t, std::shared_ptr<ShaderCompiler::Job>> variants;
+                // Pixel shaders: variants by translation options (alpha to coverage, centroid interpolators, distance
+                // fields; see shader::TranslationOptions), compiled on first use. Keyed by VariantKey.
+                std::unordered_map<uint64_t, std::shared_ptr<ShaderCompiler::Job>> variants;
                 bool Ready() const { return !job || job->done; }
                 ID3DBlob* Bytecode() const { return job && job->done ? job->bytecode.Get() : nullptr; }
                 // What the translation couldn't express (shader::HlslResult::unsupported), reported when first drawn.
@@ -165,7 +197,20 @@ namespace gpu::d3d12
             // A constant buffer of `count` registers from `first`, of which only the first `copied` are filled
             // (shaders read no further).
             D3D12_GPU_VIRTUAL_ADDRESS UploadRegisters(uint32_t first, uint32_t count, uint32_t copied = UINT32_MAX);
-            D3D12_GPU_VIRTUAL_ADDRESS BindTextures(const Shader& shader);
+            // A draw of the game's text or 2D art drawn sharper (gpu/sharp2d.h): its rule, the texture made for it
+            // (TextureCache::GetDerivedSrv) and the translation options of the variant that reads it.
+            struct Sharp2DDraw
+            {
+                const sharp2d::Rule* rule = nullptr;
+                uint32_t srv = UINT32_MAX;
+                shader::TranslationOptions options;
+            };
+            // Whether the pixel shader draws text or 2D art that can be drawn sharper now (above 1x, with its setting on,
+            // from a texture that qualifies), and if so the texture the variant reads, made now if it's new or stale
+            // (work recorded outside render passes, as texture loads are).
+            bool PrepareSharp2D(const Shader& ps, Sharp2DDraw& draw);
+            // `sharp2d`: the pixel shader's draw of text or 2D art, whose texture and sampler it binds in the game's place.
+            D3D12_GPU_VIRTUAL_ADDRESS BindTextures(const Shader& shader, const Sharp2DDraw* sharp2d = nullptr);
             void ReportOnce(uint32_t id, const char* format, uint32_t value);
 
             ui::Window* m_window = nullptr;
@@ -193,6 +238,11 @@ namespace gpu::d3d12
             void SavePipelines();
             void PreparePipelines(const std::unordered_map<std::string, std::shared_ptr<ShaderCompiler::Job>>& shaders,
                 const std::unordered_map<std::string, shader::ParsedShader>& pixelShaders);
+#if GAME_SWIMSUITS
+            // With DOAX2's swimsuits worn this run (KeepCachesApart), m_seenShaders and m_pipelineList are their own lists,
+            // and these the shared ones, read and never changed (empty without them).
+            std::string m_sharedSeen, m_sharedPipelineList;
+#endif
             DescriptorHeap m_views;
             DescriptorHeap m_samplers;
             SharedMemory m_sharedMemory;
@@ -214,24 +264,30 @@ namespace gpu::d3d12
             void LogDebugCounts();
             bool m_syncShaders = false;
             bool m_alphaCoverage = false; // settings::Graphics::alphaToCoverage
+            bool m_sharpText = false;     // settings::Graphics::sharpText
+            bool m_upscale2d = false;     // settings::Graphics::upscale2d
             uint32_t m_graphicsVersion = 0;
             uint64_t m_skippedDraws = 0;
 
             // DUMP_FRAMES=first[,count[,interval]][;first...]: writes `count` presented frames, `interval` apart,
             // to <data>/dumps/frame_<presented frame>.png, for each range. A range whose first is written F<first>
             // counts the frames of a fight instead (netplay::FightFrame, from its first frame past its loading, which two
-            // runs count alike), into fight_<fight frame>.png: two runs' dumps of a fight then show the same frames.
+            // runs count alike), into fight_<fight frame>.png: two runs' dumps of a fight then show the same frames. One
+            // written S<screen>.<first> counts the frames of the menu screen of that number (netplay::MenuFrame, as input
+            // scripts count them), into screen<screen>_<frame>.png.
             struct DumpRange
             {
                 uint64_t first = 0, count = 1, interval = 1;
                 bool fight = false;
+                int64_t screen = -1;
             };
             std::vector<DumpRange> m_dumpRanges;
-            bool DumpThisFrame(bool fight, uint64_t frame) const
+            // `screen`: -1 for presented frames or a fight's (`fight`), else the menu screen whose frame `frame` is.
+            bool DumpThisFrame(bool fight, uint64_t frame, int64_t screen = -1) const
             {
                 for (const DumpRange& range : m_dumpRanges)
                 {
-                    if (range.fight == fight && frame >= range.first && (frame - range.first) % range.interval == 0 &&
+                    if (range.fight == fight && range.screen == screen && frame >= range.first && (frame - range.first) % range.interval == 0 &&
                         (frame - range.first) / range.interval < range.count)
                         return true;
                 }
@@ -384,7 +440,10 @@ namespace gpu::d3d12
             m_renderTargets.scale = graphics.resolutionScale;
             m_renderTargets.msaaSamples = graphics.msaaSamples;
             m_alphaCoverage = graphics.alphaToCoverage;
+            m_sharpText = graphics.sharpText;
+            m_upscale2d = graphics.upscale2d;
             m_textures.anisotropy = std::max(graphics.anisotropy, 1u);
+            m_textures.derivedBudget = DerivedBudget(graphics.resolutionScale);
             if (!m_sharedMemory.Initialize(device) || !m_textures.Initialize(device, m_views, m_samplers, m_sharedMemory, m_scaledResolves) ||
                 !m_renderTargets.Initialize(device, m_views, m_sharedMemory, m_scaledResolves) || !m_pipelines.Initialize(device))
                 return false;
@@ -396,6 +455,11 @@ namespace gpu::d3d12
                     char* end = nullptr;
                     DumpRange range;
                     range.fight = *p == 'F';
+                    if (*p == 'S')
+                    {
+                        range.screen = int64_t(strtoull(p + 1, &end, 10));
+                        p = end && *end == '.' ? end + 1 : end;
+                    }
                     range.first = strtoull(p + (range.fight ? 1 : 0), &end, 10);
                     if (end && *end == ',')
                         range.count = strtoull(end + 1, &end, 10);
@@ -522,6 +586,9 @@ namespace gpu::d3d12
                     !(m_timestampReadback = CreateBuffer(device, 16 * kFramesInFlight, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST)))
                     m_timestamps.Reset();
             }
+            // The work making sharper 2D's textures is timed (its log lines say how long it took).
+            if (uint64_t frequency = 0; SUCCEEDED(m_device.Queue()->GetTimestampFrequency(&frequency)))
+                m_textures.InitializeTimings(frequency);
             if (shader::DebugNan())
             {
                 m_debugCounts = CreateBuffer(device, shader::kDebugCountBytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
@@ -538,6 +605,31 @@ namespace gpu::d3d12
             m_compiler.Start(config::DataDirectory() + "/cache/shaders");
             m_seenShaders = config::DataDirectory() + "/cache/shaders/seen";
             m_pipelineList = config::DataDirectory() + "/cache/pipelines.txt";
+#if GAME_SWIMSUITS
+            if (g_cachesApart)
+            {
+                // DOAX2's swimsuits worn this run: what it meets first goes into lists of their own, which only such runs
+                // read (analysis/doax2_swimsuits.md, Milestone 30).
+                m_sharedSeen = m_seenShaders;
+                m_seenShaders += "_swimsuits";
+                m_sharedPipelineList = m_pipelineList;
+                m_pipelineList = config::DataDirectory() + "/cache/pipelines_swimsuits.txt";
+                // Started with its header if it's new or from another version (as PreparePipelines starts its list over),
+                // so that PreparePipelines reads it, and the shared list after it, whichever it is.
+                char header[32];
+                FILE* list = fopen(m_pipelineList.c_str(), "rb");
+                const bool current = list && fgets(header, sizeof(header), list) && strncmp(header, "doa4 pipelines 1", 16) == 0;
+                if (list)
+                    fclose(list);
+                if (!current && (list = fopen(m_pipelineList.c_str(), "wb")))
+                {
+                    fputs("doa4 pipelines 1\n", list);
+                    fclose(list);
+                }
+                LOG_INFO("GPU: DOAX2's swimsuits on: the shaders and pipelines this run meets first are kept in cache/shaders/seen_swimsuits "
+                         "and cache/pipelines_swimsuits.txt");
+            }
+#endif
             if (const char* wait = std::getenv(GAME_PREFIX "_PIPELINE_WAIT_MS"))
                 m_pipelineWaitMs = std::max(0.0, std::atof(wait));
             if (m_syncShaders)
@@ -649,7 +741,15 @@ namespace gpu::d3d12
                         pixelShaders.emplace(name, std::move(parsed));
                 };
                 std::error_code error;
+#if GAME_SWIMSUITS
+                // With DOAX2's swimsuits worn this run (KeepCachesApart), the shaders runs without them met (m_sharedSeen),
+                // then those runs with them met first (m_seenShaders); without them, m_seenShaders alone, as below.
+                for (const std::string* seen : { &m_sharedSeen, &m_seenShaders })
+                    if (!seen->empty())
+                        for (const auto& file : std::filesystem::directory_iterator(*seen, error))
+#else
                 for (const auto& file : std::filesystem::directory_iterator(m_seenShaders, error))
+#endif
                 {
                     const std::string stem = file.path().stem().string();
                     const uintmax_t bytes = file.file_size(error);
@@ -706,6 +806,17 @@ namespace gpu::d3d12
                 remove(m_pipelineList.c_str());
                 return;
             }
+#if GAME_SWIMSUITS
+            // With DOAX2's swimsuits worn this run (KeepCachesApart), that was their own list, and the one runs without them
+            // keep is prepared too: read, never changed (one from another version is left for them to start over).
+            if (FILE* shared = m_sharedPipelineList.empty() ? nullptr : fopen(m_sharedPipelineList.c_str(), "rb"))
+            {
+                if (fgets(line, sizeof(line), shared) && strncmp(line, "doa4 pipelines 1", 16) == 0)
+                    while (fgets(line, sizeof(line), shared))
+                        lines.insert(line);
+                fclose(shared);
+            }
+#endif
 
             // A shader by name: a precompiled one, or a variant of one (see VariantSuffix), compiled now.
             const auto shader = [&](const std::string& name) -> std::shared_ptr<ShaderCompiler::Job> {
@@ -713,6 +824,18 @@ namespace gpu::d3d12
                     return it->second;
                 shader::TranslationOptions options;
                 std::string baseName = name;
+                if (baseName.size() > 6 && baseName.compare(baseName.size() - 6, 2, "_p") == 0)
+                {
+                    const uint32_t fetches = uint32_t(strtoul(baseName.c_str() + baseName.size() - 4, nullptr, 10));
+                    options.paletteIndexFetch = fetches / 100;
+                    options.paletteFetch = fetches % 100;
+                    baseName.resize(baseName.size() - 6);
+                }
+                if (baseName.size() > 11 && baseName.compare(baseName.size() - 11, 3, "_df") == 0)
+                {
+                    options.distanceFieldFetches = uint32_t(strtoul(baseName.c_str() + baseName.size() - 8, nullptr, 16));
+                    baseName.resize(baseName.size() - 11);
+                }
                 if (baseName.size() > 6 && baseName.compare(baseName.size() - 6, 2, "_c") == 0)
                 {
                     options.centroidInterpolators = uint32_t(strtoul(baseName.c_str() + baseName.size() - 4, nullptr, 16));
@@ -724,8 +847,7 @@ namespace gpu::d3d12
                     baseName.resize(baseName.size() - 9);
                 }
                 const auto base = pixelShaders.find(baseName);
-                if (base == pixelShaders.end() || (!options.alphaCoverage && !options.centroidInterpolators) ||
-                    name != baseName + VariantSuffix(options.alphaCoverage, options.centroidInterpolators))
+                if (base == pixelShaders.end() || !VariantKey(options) || name != baseName + VariantSuffix(options))
                     return nullptr;
                 auto job = m_compiler.Compile(shader::TranslateToHlsl(base->second, options).source, "ps_5_1", name, true);
                 m_compiler.Wait(*job);
@@ -805,7 +927,7 @@ namespace gpu::d3d12
             return allocation.gpu;
         }
 
-        D3D12_GPU_VIRTUAL_ADDRESS D3D12Renderer::BindTextures(const Shader& shader)
+        D3D12_GPU_VIRTUAL_ADDRESS D3D12Renderer::BindTextures(const Shader& shader, const Sharp2DDraw* sharp2d)
         {
             shader::BindingConstants bindings{};
             const shader::ParsedShader& parsed = shader.parsed;
@@ -816,7 +938,10 @@ namespace gpu::d3d12
                 for (uint32_t d = 0; d < 6; d++)
                     fetch.d[d] = Register(reg::SHADER_CONSTANT_FETCH_00_0 + binding.fetchConstant * 6 + d);
                 audit::TextureFetch(fetch);
-                bindings.textures[i] = m_textures.GetSrv(m_list.Get(), m_upload, fetch, binding.dimension);
+                if (sharp2d && binding.fetchConstant == sharp2d->rule->fetchConstant)
+                    bindings.textures[i] = sharp2d->srv;
+                else
+                    bindings.textures[i] = m_textures.GetSrv(m_list.Get(), m_upload, fetch, binding.dimension);
                 // DEBUG_NULL_TEXTURE=address[,odd]: binds a null (black) view instead of that texture,
                 // optionally only in odd frames, so consecutive dumps show where it's used (diagnostics).
                 static const uint32_t nullTexture = [] {
@@ -832,13 +957,89 @@ namespace gpu::d3d12
             }
             for (uint32_t i = 0; i < parsed.samplers.size() && i < 32; i++)
             {
-                const shader::SamplerBinding& binding = parsed.samplers[i];
+                shader::SamplerBinding binding = parsed.samplers[i];
                 xenos::TextureFetch fetch;
                 for (uint32_t d = 0; d < 6; d++)
                     fetch.d[d] = Register(reg::SHADER_CONSTANT_FETCH_00_0 + binding.fetchConstant * 6 + d);
+                // A texture made for sharper 2D is sampled linearly (a distance field has to be, and upscaled art is
+                // smooth at its own size), with its one level.
+                if (sharp2d && binding.fetchConstant == sharp2d->rule->fetchConstant)
+                {
+                    binding.magFilter = binding.minFilter = 1;
+                    binding.mipFilter = 0;
+                    binding.anisoFilter = 0;
+                }
                 bindings.samplers[i] = m_textures.GetSampler(fetch, binding);
             }
             return UploadConstants(&bindings, sizeof(bindings));
+        }
+
+        bool D3D12Renderer::PrepareSharp2D(const Shader& ps, Sharp2DDraw& draw)
+        {
+            if (m_renderTargets.scale < 2)
+                return false;
+            const sharp2d::Rule* rule = sharp2d::FindRule(ps.parsed.hash);
+            if (!rule || rule->fetchConstant >= 32 || (rule->kind == sharp2d::Kind::kCoverage ? !m_sharpText : !m_upscale2d))
+                return false;
+            // The shader samples its textures in 2D.
+            const auto sampled2d = [&](uint32_t constant) {
+                const auto binding = std::find_if(ps.parsed.textures.begin(), ps.parsed.textures.end(),
+                    [&](const shader::TextureBinding& texture) { return texture.fetchConstant == constant; });
+                return binding != ps.parsed.textures.end() && binding->dimension == 1;
+            };
+            const auto fetchConstant = [](uint32_t constant) {
+                xenos::TextureFetch fetch;
+                for (uint32_t d = 0; d < 6; d++)
+                    fetch.d[d] = Register(reg::SHADER_CONSTANT_FETCH_00_0 + constant * 6 + d);
+                return fetch;
+            };
+            if (!sampled2d(rule->fetchConstant))
+                return false;
+            const xenos::TextureFetch fetch = fetchConstant(rule->fetchConstant);
+            uint32_t srv = UINT32_MAX;
+            switch (rule->kind)
+            {
+            case sharp2d::Kind::kCoverage:
+                srv = m_textures.GetDerivedSrv(m_list.Get(), m_upload, TextureCache::Derived::kDistanceField, fetch);
+                draw.options.distanceFieldFetches = 1u << rule->fetchConstant;
+                break;
+            case sharp2d::Kind::kColor:
+                srv = m_textures.GetDerivedSrv(m_list.Get(), m_upload, TextureCache::Derived::kUpscaled, fetch, nullptr, m_renderTargets.scale);
+                break;
+            case sharp2d::Kind::kPaletted:
+            {
+                if (rule->paletteFetchConstant >= 32 || rule->paletteConstant >= 256 || !sampled2d(rule->paletteFetchConstant))
+                    return false;
+                // Index i reads the palette's texel i (the constant the shader maps indices with has the rule's values),
+                // and the indices are read unfiltered, as the art's colors then are.
+                const uint32_t constant = reg::SHADER_CONSTANT_000_X + (256 + rule->paletteConstant) * 4;
+                for (uint32_t i = 0; i < 3; i++)
+                {
+                    const float value = RegisterFloat(constant + i), expected = rule->paletteConstantValues[i];
+                    if (!(std::abs(value - expected) <= std::abs(expected) * 1.0e-6f))
+                        return false;
+                }
+                for (const shader::SamplerBinding& sampler : ps.parsed.samplers)
+                {
+                    if (sampler.fetchConstant != rule->fetchConstant)
+                        continue;
+                    const uint32_t mag = sampler.magFilter == 3 ? fetch.MagFilter() : sampler.magFilter;
+                    const uint32_t min = sampler.minFilter == 3 ? fetch.MinFilter() : sampler.minFilter;
+                    if (mag == 1 || min == 1)
+                        return false;
+                }
+                const xenos::TextureFetch palette = fetchConstant(rule->paletteFetchConstant);
+                srv = m_textures.GetDerivedSrv(m_list.Get(), m_upload, TextureCache::Derived::kPaletted, fetch, &palette, m_renderTargets.scale);
+                draw.options.paletteIndexFetch = rule->fetchConstant;
+                draw.options.paletteFetch = rule->paletteFetchConstant;
+                break;
+            }
+            }
+            if (srv == UINT32_MAX)
+                return false;
+            draw.rule = rule;
+            draw.srv = srv;
+            return true;
         }
 
         void D3D12Renderer::Draw(const DrawCommand& draw)
@@ -1014,40 +1215,62 @@ namespace gpu::d3d12
                 return "skipped: no targets";
             audit::Draw(primitive, colorTargets, targets.samples, targets.depth != nullptr);
 
-            // Pixel shader variants for multisampled targets, compiled on first use (the plain shader draws until they're
-            // ready): alpha to coverage for alpha-tested draws, and centroid sampling of the interpolators the game asks for:
+            // Pixel shader variants, compiled on first use (the plain shader draws until they're ready). For multisampled
+            // targets: alpha to coverage for alpha-tested draws, and centroid sampling of the interpolators the game asks for:
             // SQ_INTERPOLATOR_CNTL has a bit for each interpolator in use (param_shade, smooth shading) and one for each
             // sampled at the pixel's center (sampling_pattern), which applies when SQ_CONTEXT_MISC's sc_sample_cntl is 2 (0:
-            // all centroid, 1: all center). DOA4 marks the last one or two of its interpolators centroid.
+            // all centroid, 1: all center). DOA4 marks the last one or two of its interpolators centroid. And sharper 2D
+            // (gpu/sharp2d.h): the game's text from distance fields and its paletted art from upscaled colors, whose
+            // variants' draws until they're ready are the game's own (color art needs none).
             ShaderCompiler::Job* pixelJob = ps ? ps->job.get() : nullptr;
             const uint32_t colorControl = Register(reg::RB_COLORCONTROL);
             bool alphaCoverage = false;
-            if (ps && targets.samples > 1)
+            Sharp2DDraw sharp2d;
+            bool sharp = ps && PrepareSharp2D(*ps, sharp2d);
+            if (ps)
             {
-                const bool coverage = m_alphaCoverage && (colorControl & 8) && (colorControl & 7) != 7;
-                const uint32_t interpolators = Register(reg::SQ_INTERPOLATOR_CNTL);
-                const uint32_t sampleControl = (Register(reg::SQ_CONTEXT_MISC) >> 2) & 3;
-                const uint32_t loaded = ps->parsed.tempCount >= 16 ? 0xFFFFu : (1u << std::max(ps->parsed.tempCount, 1u)) - 1;
-                const uint32_t centroid = (sampleControl == 0 ? interpolators : sampleControl == 2 ? interpolators & ~(interpolators >> 16) : 0) & loaded;
-                if (coverage || centroid)
+                shader::TranslationOptions options;
+                if (targets.samples > 1)
                 {
-                    const uint32_t variantKey = (coverage ? 1u : 0u) | (centroid << 1);
-                    auto& variant = ps->variants[variantKey];
-                    if (!variant)
+                    const uint32_t interpolators = Register(reg::SQ_INTERPOLATOR_CNTL);
+                    const uint32_t sampleControl = (Register(reg::SQ_CONTEXT_MISC) >> 2) & 3;
+                    const uint32_t loaded = ps->parsed.tempCount >= 16 ? 0xFFFFu : (1u << std::max(ps->parsed.tempCount, 1u)) - 1;
+                    options.alphaCoverage = m_alphaCoverage && (colorControl & 8) && (colorControl & 7) != 7;
+                    options.centroidInterpolators =
+                        (sampleControl == 0 ? interpolators : sampleControl == 2 ? interpolators & ~(interpolators >> 16) : 0) & loaded;
+                }
+                // The variant, compiled if it's new; nullptr while it compiles.
+                const auto variant = [&](const shader::TranslationOptions& variantOptions) -> ShaderCompiler::Job* {
+                    const uint64_t variantKey = VariantKey(variantOptions);
+                    if (!variantKey)
+                        return ps->job.get();
+                    auto& job = ps->variants[variantKey];
+                    if (!job)
                     {
-                        shader::TranslationOptions options;
-                        options.alphaCoverage = coverage;
-                        options.centroidInterpolators = centroid;
-                        variant = m_compiler.Compile(shader::TranslateToHlsl(ps->parsed, options).source, "ps_5_1",
-                            ps->job->name + VariantSuffix(coverage, centroid));
+                        job = m_compiler.Compile(shader::TranslateToHlsl(ps->parsed, variantOptions).source, "ps_5_1",
+                            ps->job->name + VariantSuffix(variantOptions));
                         if (m_syncShaders)
-                            m_compiler.Wait(*variant);
+                            m_compiler.Wait(*job);
                     }
-                    if (variant->done && variant->bytecode)
-                    {
-                        pixelJob = variant.get();
-                        alphaCoverage = coverage;
-                    }
+                    return job->done && job->bytecode ? job.get() : nullptr;
+                };
+                // With sharper 2D, else (while that variant compiles) without it.
+                ShaderCompiler::Job* job = nullptr;
+                if (sharp)
+                {
+                    shader::TranslationOptions sharpOptions = options;
+                    sharpOptions.distanceFieldFetches = sharp2d.options.distanceFieldFetches;
+                    sharpOptions.paletteIndexFetch = sharp2d.options.paletteIndexFetch;
+                    sharpOptions.paletteFetch = sharp2d.options.paletteFetch;
+                    job = variant(sharpOptions);
+                    sharp = job != nullptr;
+                }
+                if (!job)
+                    job = variant(options);
+                if (job)
+                {
+                    pixelJob = job;
+                    alphaCoverage = options.alphaCoverage;
                 }
             }
 
@@ -1213,7 +1436,7 @@ namespace gpu::d3d12
             // Textures (may record untiling work, so before the graphics state is set).
             profile::ScopedZone textureZone(profile::Zone::kDrawTextures);
             const D3D12_GPU_VIRTUAL_ADDRESS vertexBindings = BindTextures(*vs);
-            const D3D12_GPU_VIRTUAL_ADDRESS pixelBindings = ps ? BindTextures(*ps) : vertexBindings;
+            const D3D12_GPU_VIRTUAL_ADDRESS pixelBindings = ps ? BindTextures(*ps, sharp ? &sharp2d : nullptr) : vertexBindings;
             textureZone.Stop();
             m_sharedMemory.Transition(list, SharedMemory::kReadState);
 
@@ -1662,7 +1885,10 @@ namespace gpu::d3d12
             const settings::Graphics graphics = settings::GetGraphics();
             m_window->SetFullscreen(graphics.fullscreen); // (the presenter follows the window's size)
             m_alphaCoverage = graphics.alphaToCoverage;
+            m_sharpText = graphics.sharpText;
+            m_upscale2d = graphics.upscale2d;
             m_textures.anisotropy = std::max(graphics.anisotropy, 1u);
+            m_textures.derivedBudget = DerivedBudget(graphics.resolutionScale);
             if (graphics.resolutionScale == m_renderTargets.scale && graphics.msaaSamples == m_renderTargets.msaaSamples)
                 return;
             // New render targets (and scaled resolve copies, for another scale): the next frame redraws them.
@@ -1672,6 +1898,7 @@ namespace gpu::d3d12
             {
                 m_scaledResolves.Reset(graphics.resolutionScale);
                 m_textures.DropScaled();
+                m_textures.DropUpscaled();
             }
             m_renderTargets.scale = graphics.resolutionScale;
             m_renderTargets.msaaSamples = graphics.msaaSamples;
@@ -1688,6 +1915,7 @@ namespace gpu::d3d12
             }
             if (settings::GraphicsVersion() != m_graphicsVersion)
                 ApplyGraphics();
+            m_textures.BeginFrame(m_frameNumber, m_frame);
             if (m_timestamps && m_timestampPending[m_frame])
             {
                 const D3D12_RANGE range{ m_frame * 16, m_frame * 16 + 16 };
@@ -1747,6 +1975,7 @@ namespace gpu::d3d12
                 m_list->ResourceBarrier(1, &barrier);
                 m_debugCountsPending[m_frame] = true;
             }
+            m_textures.EndFrame(m_list.Get());
             m_uploadList->Close();
             m_list->Close();
             ID3D12CommandList* uploads[] = { m_uploadList.Get() };
@@ -1799,16 +2028,17 @@ namespace gpu::d3d12
             m_summarySkipsAtFrameStart = GetStatistics().predicatedSkips.load();
 
             const bool fightDump = swap.fightFrame >= 0 && DumpThisFrame(true, uint64_t(swap.fightFrame));
+            const bool screenDump = swap.menuScreen >= 0 && DumpThisFrame(false, swap.menuFrame, swap.menuScreen);
             const bool frameDump = DumpThisFrame(false, m_frameNumber) || !m_captures.empty() ||
                 g_frameDumpRequested.exchange(false, std::memory_order_relaxed);
-            if (frameDump || fightDump)
+            if (frameDump || fightDump || screenDump)
                 m_presenter.RecordDump(m_list.Get(), &source);
             Submit();
             {
                 profile::ScopedZone zone(profile::Zone::kSwapPresent);
                 m_presenter.Present();
             }
-            if (frameDump || fightDump)
+            if (frameDump || fightDump || screenDump)
             {
                 m_device.WaitFor(m_frameFences[m_frame]);
                 char name[64];
@@ -1820,6 +2050,11 @@ namespace gpu::d3d12
                 if (fightDump)
                 {
                     snprintf(name, sizeof(name), "/dumps/fight_%05lld.png", (long long)swap.fightFrame);
+                    m_presenter.FinishDump(config::DataDirectory() + name);
+                }
+                if (screenDump)
+                {
+                    snprintf(name, sizeof(name), "/dumps/screen%02lld_%05u.png", (long long)swap.menuScreen, swap.menuFrame);
                     m_presenter.FinishDump(config::DataDirectory() + name);
                 }
                 WriteCaptures();
@@ -1937,4 +2172,11 @@ namespace gpu
         });
         d3d12::g_frameDumpRequested.store(true, std::memory_order_relaxed);
     }
+#if GAME_SWIMSUITS
+
+    void KeepCachesApart()
+    {
+        d3d12::g_cachesApart = true;
+    }
+#endif
 }

@@ -67,22 +67,49 @@ float3 Displayed(float4 texel)
     return float3(Ramp(Select(texel, swizzle.x), 20u), Ramp(Select(texel, swizzle.y), 10u), Ramp(Select(texel, swizzle.z), 0u));
 }
 
-// Shrinking (a resolution-scaled front buffer in a smaller window): the average of bilinear taps spread evenly over the
-// window pixel, up to 4x4 of them, approximating its box; enlarging or 1:1, one bilinear tap. Each tap goes through
-// the gamma ramp before they're averaged, as the display would show the front buffer's pixels.
+// A window pixel over more than 16 front buffer pixels a side (a window a few pixels tall at a high resolution scale):
+// 16 x 16 bilinear taps spread over its box, rather than each pixel under it, thousands a window pixel (seconds a
+// frame, and a GPU reset at worst).
+float3 Spread(float2 uv, float2 extent, float2 size)
+{
+    float2 low = uv * size - extent * 0.5, step = extent / 16.0;
+    float3 color = float3(0.0, 0.0, 0.0);
+    [loop] for (int y = 0; y < 16; y++)
+    {
+        [loop] for (int x = 0; x < 16; x++)
+            color += Displayed(source.SampleLevel(linearClamp, (low + (float2(x, y) + 0.5) * step) / size, 0.0));
+    }
+    return color / 256.0;
+}
+
+// Shrinking (a resolution-scaled front buffer in a smaller window): the average of the front buffer's pixels under the
+// window pixel, each weighted by the part of the window pixel it covers (its box, exactly, up to 16 pixels a side;
+// beyond, Spread). Enlarging or 1:1, one bilinear tap. Each pixel goes through the gamma ramp before they're averaged,
+// as the display would show them.
 float4 PSMain(VertexOutput input) : SV_Target
 {
     float2 size;
     source.GetDimensions(size.x, size.y);
-    float2 pixel = float2(ddx(input.uv.x), ddy(input.uv.y)); // UV per window pixel
-    uint2 taps = clamp(uint2(ceil(abs(pixel) * size - 0.001)), 1u, 4u);
+    float2 extent = abs(float2(ddx(input.uv.x), ddy(input.uv.y))) * size; // front buffer pixels per window pixel
+    if (all(extent <= 1.001))
+        return float4(Displayed(source.SampleLevel(linearClamp, input.uv, 0.0)), 1.0);
+    if (any(extent > 16.0))
+        return float4(Spread(input.uv, extent, size), 1.0);
+    float2 center = input.uv * size, low = center - extent * 0.5, high = center + extent * 0.5;
+    int2 first = int2(floor(low)), last = int2(ceil(high)) - 1, edge = int2(size) - 1;
     float3 color = float3(0.0, 0.0, 0.0);
-    for (uint y = 0u; y < taps.y; y++)
+    float total = 0.0;
+    [loop] for (int y = first.y; y <= last.y; y++)
     {
-        for (uint x = 0u; x < taps.x; x++)
-            color += Displayed(source.SampleLevel(linearClamp, input.uv + pixel * ((float2(x, y) + 0.5) / float2(taps) - 0.5), 0.0));
+        float height = min(high.y, float(y + 1)) - max(low.y, float(y));
+        [loop] for (int x = first.x; x <= last.x; x++)
+        {
+            float weight = (min(high.x, float(x + 1)) - max(low.x, float(x))) * height;
+            color += weight * Displayed(source.Load(int3(clamp(int2(x, y), int2(0, 0), edge), 0)));
+            total += weight;
+        }
     }
-    return float4(color / float(taps.x * taps.y), 1.0);
+    return float4(color / total, 1.0);
 }
 )";
     }

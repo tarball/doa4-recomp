@@ -46,7 +46,7 @@ namespace launcher
             const std::string narrow = NarrowPath(folder.data);
             if (narrow.empty())
                 problem = L"The game can't use the data folder " + folder.data +
-                    L": its path has characters that this PC's code page for older programs lacks.";
+                    L" because its path contains unsupported characters. Move it to a simpler path (such as C:\\Games).";
             return narrow;
         }
     }
@@ -62,12 +62,12 @@ namespace launcher
         show(L"Checking the game's files...");
         if (const std::wstring missing = MissingFile(folder); !missing.empty())
         {
-            message = missing + L" is missing from " + folder.root + L".\n\nExtract the release's zip again, to a folder of its own.";
+            message = missing + L" is missing from " + folder.root + L".\n\nExtract the release zip again into its own folder.";
             return Readiness::kFailed;
         }
         if (!HasAvx())
         {
-            message = L"The game needs a processor with AVX (most from 2011 on), which this PC's doesn't have.";
+            message = L"This game requires a CPU with AVX support (most processors from 2011 or newer), which this PC doesn't support.";
             return Readiness::kFailed;
         }
 
@@ -136,7 +136,7 @@ namespace launcher
         {
             if (!choices.hostPort)
             {
-                problem = L"Type the port to host on, from 1 to 65535.";
+                problem = L"Enter a port between 1 and 65535.";
                 return {};
             }
             return "host:" + std::to_string(choices.hostPort);
@@ -144,18 +144,18 @@ namespace launcher
         const std::wstring address = TrimmedW(choices.address);
         if (address.empty())
         {
-            problem = L"Type the host's address, such as 203.0.113.7.";
+            problem = L"Enter the host's address (for example, 203.0.113.7).";
             return {};
         }
         if (address.find(L':') != std::wstring::npos)
         {
-            problem = L"Type the host's address without its port, which has a box of its own: netplay needs an IPv4 address, such as "
-                L"203.0.113.7, or a name that has one.";
+            problem = L"Enter the host's address without a port number (use the Port box for that). Netplay requires an IPv4 address "
+                L"(such as 203.0.113.7) or hostname.";
             return {};
         }
         if (!choices.joinPort)
         {
-            problem = L"Type the host's port, from 1 to 65535.";
+            problem = L"Enter the host's port (1 to 65535).";
             return {};
         }
         // An IPv4 address as it is, or a name looked up (the game takes IPv4 addresses only).
@@ -173,8 +173,8 @@ namespace launcher
             const int error = started ? GetAddrInfoW(address.c_str(), nullptr, &hints, &found) : WSANOTINITIALISED;
             if (error != 0 || !found)
             {
-                problem = L"Can't find the host " + address + L": " + SystemMessage(DWORD(error)) +
-                    L"\n\nCheck its address: netplay needs an IPv4 address, such as 203.0.113.7, or a name that has one.";
+                problem = L"Can't resolve host " + address + L": " + SystemMessage(DWORD(error)) +
+                    L"\n\nCheck the address. Netplay requires an IPv4 address (such as 203.0.113.7) or a hostname that resolves to one.";
                 return {};
             }
             ipv4 = reinterpret_cast<const sockaddr_in*>(found->ai_addr)->sin_addr;
@@ -183,6 +183,11 @@ namespace launcher
         char text[INET_ADDRSTRLEN] = "";
         inet_ntop(AF_INET, &ipv4, text, sizeof(text));
         return "join:" + std::string(text) + ":" + std::to_string(choices.joinPort);
+    }
+
+    std::wstring SwimsuitsRefused(const std::wstring& problem)
+    {
+        return problem + L"\n\nTurn DOAX2 Costumes off in Options to play without them.";
     }
 
     std::wstring StartGame(const Folder& folder, const Choices& choices, bool wait, unsigned long* exitCode)
@@ -194,6 +199,20 @@ namespace launcher
         const std::string data = DataArgument(folder, problem);
         if (!problem.empty())
             return problem;
+        // Dead or Alive Xtreme 2's swimsuits, when they're on and the game plays on this PC (a netplay session plays
+        // without them): their disc image must still be there and the one they're made from, which the game would
+        // otherwise find as it starts.
+        if (GAME_SWIMSUITS && netplay.empty())
+        {
+            const GameOptions options = LoadGameOptions(folder);
+            if (options.swimsuits)
+            {
+                // (None chosen: missing.) Then where to turn the costumes off, as the game's start says it.
+                problem = CheckSwimsuitDisc(folder, options.swimsuitDisc);
+                if (!problem.empty())
+                    return SwimsuitsRefused(problem);
+            }
+        }
 
         // The launcher's environment, but for the session's variables, which the choices set.
         const std::wstring netplayName = L"" GAME_PREFIX "_NETPLAY", rollbackName = L"" GAME_PREFIX "_NETPLAY_ROLLBACK";

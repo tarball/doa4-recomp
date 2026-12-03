@@ -11,10 +11,10 @@ with the same tools a release is made with.
 - Your **Dead or Alive 4 (Rev 1) (USA, Europe)** disc image (`.iso`).
 
 > [!IMPORTANT]
-> A build from source plays the Rev 1 disc only. The releases also play the original 1.0 disc, with a version patch
-> made from both discs when a release is made.
+> A build from source plays the Rev 1 disc only. Prebuilt releases also play the original 1.0 disc, using a version
+> patch generated from both discs during release packaging.
 
-**The tools** (about 10 GB, and the build a few GB more):
+**The tools** (about 10 GB, plus a few GB for the build):
 
 - [Visual Studio 2026](https://visualstudio.microsoft.com/downloads/) (Build Tools or any edition), with:
   - the **Desktop development with C++** workload
@@ -69,12 +69,37 @@ Start `game\Dead or Alive 4.lnk`. Saves, settings and the log (`doa4.log`) are i
 > [!NOTE]
 > The setup remembers where your disc image is. If you move it, run the setup again with `-Iso <path>`.
 
+### DOAX2 Costumes (Swimsuits)
+
+A build from source supports DOAX2 swimsuits too (see the README): the returning female fighters can wear swimsuits from
+your own **Dead or Alive Xtreme 2 (USA)** disc image, chosen in Character Select. The setup script doesn't copy the
+launcher into `game\`, but it is built in `build\Release`. To configure **DOAX2 Costumes** (under **Options >
+Enhancements**) or keyboard bindings (**Options > Keyboard**) for your source build, run the launcher pointed at
+`game\data`:
+
+```
+build\Release\"DOA4 Launcher.exe" --data game\data
+```
+
+Both the launcher and source builds read from the same `game\data\settings.ini`.
+
+To enable DOAX2 Costumes without the launcher, add these lines to `game\data\settings.ini` with the path to your disc
+image:
+
+```
+[swimsuits]
+swimsuits = 1
+doax2_disc_image = D:\Games\Dead or Alive Xtreme 2 (USA).iso
+```
+
+No DOAX2 assets are included in the build, and netplay sessions always use the original costumes.
+
 ## Updating
 
-Run `git pull` in both folders, then the setup again. Your saves and settings are kept.
+Run `git pull` in both folders, then run the setup again. Your saves and settings are kept.
 
-To build an earlier release, check out its tag in `doa4-recomp`, and in `XenonRecomp` the commit its release notes
-name (then `git submodule update --recursive`).
+To build an earlier release, check out its tag in `doa4-recomp` and the matching `XenonRecomp` commit listed in that
+release's notes (then run `git submodule update --recursive`).
 
 ## Troubleshooting
 
@@ -84,5 +109,5 @@ name (then `git submodule update --recursive`).
 | Needs Python 3 | Install Python and add it to PATH. |
 | Needs the XenonRecomp checkout ... | Clone XenonRecomp next to `doa4-recomp`, with `--recursive`, or set `XENONRECOMP_ROOT`. |
 | Can't read default.xex from ... | The file isn't an Xbox 360 disc image: use a `.iso`, a full dump or an XISO. |
-| This disc's default.xex ... isn't the one this project supports | The disc image isn't Rev 1 (USA, Europe), or has been modified. The original 1.0 disc plays only in a release. |
+| This disc's default.xex ... isn't the one this project supports | The disc image isn't Rev 1 (USA, Europe), or has been modified. The original 1.0 disc is only supported in prebuilt releases. |
 | Can't build XenonRecomp. | Check that XenonRecomp was cloned with `--recursive` (or run `git submodule update --init --recursive` in it). |

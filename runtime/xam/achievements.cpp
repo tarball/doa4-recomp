@@ -5,14 +5,13 @@
 #include "netplay/frame.h"
 #include "netplay/session.h"
 #include "ui/notices.h"
+#include "xam/achievement_file.h"
 #include "xam/spa.h"
 #include "xam/xam.h"
 
 #include <cstdio>
-#include <cstdlib>
 #include <ctime>
 #include <filesystem>
-#include <fstream>
 #include <map>
 #include <mutex>
 
@@ -33,24 +32,7 @@ namespace achievements
             if (g_loaded)
                 return;
             g_loaded = true;
-            g_earned.clear();
-            std::ifstream file(FilePath());
-            std::string line;
-            while (std::getline(file, line))
-            {
-                if (line.empty() || line[0] == ';')
-                    continue;
-                char* end = nullptr;
-                const unsigned long id = strtoul(line.c_str(), &end, 10);
-                if (end == line.c_str() || id > 0xFFFF)
-                    continue;
-                while (*end == ' ' || *end == '\t')
-                    end++;
-                std::string when;
-                while (*end && *end != ' ' && *end != '\t' && *end != '\r')
-                    when += *end++;
-                g_earned.emplace(uint32_t(id), when);
-            }
+            g_earned = Read(FilePath());
             if (!g_earned.empty())
                 LOG_INFO("Achievements: %zu earned with this profile (%s)", g_earned.size(), FilePath().c_str());
         }
@@ -68,10 +50,7 @@ namespace achievements
 
     std::string FilePath()
     {
-        char xuid[17], title[9];
-        snprintf(xuid, sizeof(xuid), "%016llX", (unsigned long long)xam::kLocalXuid);
-        snprintf(title, sizeof(title), "%08X", xam::kTitleId);
-        return (std::filesystem::path(config::DataDirectory()) / "content" / xuid / title / "achievements.txt").string();
+        return FileIn(config::DataDirectory()).string();
     }
 
     bool Earned(uint32_t id)
@@ -138,7 +117,7 @@ namespace achievements
         if (achievement)
         {
             ui::notices::Notice notice;
-            notice.heading = "Achievement unlocked";
+            notice.heading = "Achievement Unlocked";
             notice.text = name;
             notice.detail = std::to_string(gamerscore) + "G";
             notice.picture = spa::Image(achievement->imageId);

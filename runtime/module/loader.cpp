@@ -132,8 +132,7 @@ namespace module
 
         // What to do about a module that's missing or wrong: it comes with the executable, in a release's folder, or from
         // build.cmd, in a development checkout.
-        constexpr char kReinstall[] = " It comes with the game: extract the whole release again, to a folder of its own (in a development "
-                                      "checkout, build it with build.cmd).";
+        constexpr char kReinstall[] = " Extract the full release again into its own folder (or rebuild with build.cmd if building from source).";
 
         // What differs between the module's info and the runtime's, or empty.
         std::string Mismatch(const PPCModuleInfo& module, const PPCModuleInfo& runtime)
@@ -186,7 +185,7 @@ namespace module
         // The module imports from the executable by its name.
         const std::wstring executable = ExecutablePath();
         if (_wcsicmp(std::filesystem::path(executable).filename().c_str(), L"" GAME_EXECUTABLE ".exe") != 0)
-            return "The game's executable must be named " GAME_EXECUTABLE ".exe, which the game's code calls into by name.";
+            return "The executable must be named " GAME_EXECUTABLE ".exe (" GAME_EXECUTABLE "_ppc.dll requires that filename).";
 
         const std::wstring path = Path();
         std::error_code error;
